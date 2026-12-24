@@ -1,11 +1,11 @@
 BUILDDIR="$startdir/target/makepkg"
 pkgname=apexinput
 pkgver=1.0.3
-pkgrel=1
+pkgrel=2
 conflicts=("szokusio-wheel-control-center")
 pkgdesc='Local wheel calibration and virtual controller for Linux'
 arch=('x86_64')
-license=('LicenseRef-Proprietary')
+license=('GPL-3.0-only' 'CC-BY-SA-4.0' 'CC-BY-SA-3.0' 'CC0-1.0')
 depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libglvnd' 'dbus')
 makedepends=('cargo' 'desktop-file-utils')
 options=('!lto' '!buildflags')
@@ -26,5 +26,6 @@ package() {
     install -Dm644 packaging/swcc.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/swcc.svg"
     install -Dm644 packaging/70-szokusio-wheel.rules "$pkgdir/usr/share/doc/$pkgname/70-szokusio-wheel.rules"
     install -Dm644 assets/pads/credits.txt "$pkgdir/usr/share/doc/$pkgname/credits.txt"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

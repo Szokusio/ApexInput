@@ -1,0 +1,19 @@
+name: Windows Preview
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ApexInput-Windows-Preview
+          path: target/release/apexinput.exe

@@ -2,6 +2,11 @@
 
 ApexInput (dawniej Szokusio Wheel Control Center). Numer wersji programu pochodzi z `Cargo.toml`. Wpisy 0.2.1 i 0.2.2 opisują etapy rozwoju, które w pliku Cargo miały jeszcze numer 0.2.0.
 
+## Windows 1.0.3 Preview 1
+
+- Pierwszy podgląd kontrolerów Windows przez RawGameController. Kalibracja, martwe strefy i odwracanie osi działają lokalnie w podglądzie.
+- Dodano wersję angielską README, testy kalibracji, workflow Windows oraz licencję GPL-3.0-only dla kodu.
+
 ## 1.0.3 · ApexInput
 
 - Nowa nazwa aplikacji, pakietu i polecenia `apexinput`. Zachowano katalog profili oraz nazwę SWCC Virtual Wheel.

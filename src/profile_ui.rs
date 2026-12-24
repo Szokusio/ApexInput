@@ -263,6 +263,7 @@ pub fn about(ui: &mut Ui) {
             env!("CARGO_PKG_AUTHORS")
         ));
         ui.label("ApexInput · Linux");
+        crate::license_notice(ui);
         let credits = tr("Źródła zdjęć i licencje", "Photo credits and licenses");
         ui.collapsing(credits, |ui| {
             ui.label(tr(

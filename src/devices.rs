@@ -275,61 +275,6 @@ pub fn group(d: &Controller) -> String {
         )
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn pad_with_pedal_trigger_codes() {
-        assert_eq!(
-            classify("1234:abcd", "USB Gamepad", true, false, true, false).0,
-            Kind::Pad
-        );
-    }
-    #[test]
-    fn models() {
-        for (id, name, kind, m) in [
-            (
-                "054c:0ce6",
-                "Wireless Controller",
-                Kind::PlayStation,
-                "DualSense PS5",
-            ),
-            (
-                "045e:0b13",
-                "Xbox",
-                Kind::Xbox,
-                "Xbox Series X/S Controller",
-            ),
-            (
-                "0079:1864",
-                "Wired Wheel",
-                Kind::Wheel,
-                "DragonRise Wired Wheel",
-            ),
-            ("0079:1864", "Cobra GT900", Kind::Wheel, "Cobra Rally GT900"),
-            ("11ff:0511", "PXN V900", Kind::Wheel, "PXN V900"),
-            ("1234:abcd", "Generic", Kind::Pad, ""),
-        ] {
-            assert_eq!(classify(id, name, true, false, false, false), (kind, m))
-        }
-        assert_eq!(
-            classify("0079:1864", "Generic", false, false, false, false).0,
-            Kind::Unknown
-        );
-    }
-    #[test]
-    fn dualsense_auxiliary_nodes() {
-        for name in [
-            "Motion Sensors",
-            "Wireless Controller Touchpad",
-            "Headset Jack",
-        ] {
-            assert!(auxiliary(name))
-        }
-        assert!(!auxiliary("Wireless Controller"))
-    }
-}
-
 use crate::{
     customize::Preferences,
     input::State,
@@ -687,5 +632,60 @@ impl Touch {
             }
         }
         Some(contact)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pad_with_pedal_trigger_codes() {
+        assert_eq!(
+            classify("1234:abcd", "USB Gamepad", true, false, true, false).0,
+            Kind::Pad
+        );
+    }
+    #[test]
+    fn models() {
+        for (id, name, kind, m) in [
+            (
+                "054c:0ce6",
+                "Wireless Controller",
+                Kind::PlayStation,
+                "DualSense PS5",
+            ),
+            (
+                "045e:0b13",
+                "Xbox",
+                Kind::Xbox,
+                "Xbox Series X/S Controller",
+            ),
+            (
+                "0079:1864",
+                "Wired Wheel",
+                Kind::Wheel,
+                "DragonRise Wired Wheel",
+            ),
+            ("0079:1864", "Cobra GT900", Kind::Wheel, "Cobra Rally GT900"),
+            ("11ff:0511", "PXN V900", Kind::Wheel, "PXN V900"),
+            ("1234:abcd", "Generic", Kind::Pad, ""),
+        ] {
+            assert_eq!(classify(id, name, true, false, false, false), (kind, m))
+        }
+        assert_eq!(
+            classify("0079:1864", "Generic", false, false, false, false).0,
+            Kind::Unknown
+        );
+    }
+    #[test]
+    fn dualsense_auxiliary_nodes() {
+        for name in [
+            "Motion Sensors",
+            "Wireless Controller Touchpad",
+            "Headset Jack",
+        ] {
+            assert!(auxiliary(name))
+        }
+        assert!(!auxiliary("Wireless Controller"))
     }
 }

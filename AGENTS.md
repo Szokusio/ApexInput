@@ -26,3 +26,5 @@
 - Obliczaj korekty i maksima zakresu w wątku wejścia. Historia każdego analoga obejmuje najwyżej 160 zmian. Wspólny obrót logo, ramion i znacznika nie zmienia wartości osi.
 
 - Widok zdjęciowy padów działa offline. Przy zmianach zachowuj źródła i licencje, sprawdzaj obrys i punkty na zdjęciu oraz zapewnij widok wektorowy dla pozostałych modeli.
+
+- Windows Preview korzysta z RawGameController. Zachowuj rozdział platform i nie opisuj podglądu jako wyjścia dla gier. Aktualizuj README.md i README.en.md razem. Kod GPL-3.0-only, zdjęcia według assets/pads/credits.txt.

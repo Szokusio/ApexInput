@@ -2,13 +2,21 @@
 name = "apexinput"
 version = "1.0.3"
 publish = false
+license = "GPL-3.0-only"
+repository = "https://github.com/Szokusio/ApexInput"
 edition = "2024"
 authors = ["Szokusio1337"]
 
 [dependencies]
 eframe = "0.38.1"
-evdev = "0.13.2"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
-ksni = { version = "0.3.9", features = ["blocking"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+serde_json = "1.0.157"
+evdev = "0.13.2"
+ksni = { version = "0.3.9", features = ["blocking"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Gaming_Input", "Win32_System_WinRT"] }
+eframe = { version = "0.38.1", features = ["persistence"] }
