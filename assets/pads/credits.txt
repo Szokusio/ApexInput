@@ -1,0 +1,8 @@
+DualSense Midnight Black|Chris Woodrich|https://commons.wikimedia.org/wiki/File:Playstation_5_DualSense_controller_in_Midnight_Black%2C_2026-02-07_%28front%29.jpg|CC BY-SA 4.0|https://creativecommons.org/licenses/by-sa/4.0/
+DualSense Edge|Sonson2|https://commons.wikimedia.org/wiki/File:DualSense_Edge_Controller.jpg|CC0|https://creativecommons.org/publicdomain/zero/1.0/
+DualShock 3|Evan-Amos|https://commons.wikimedia.org/wiki/File:DualShock_3.jpg|Public domain|https://commons.wikimedia.org/wiki/File:DualShock_3.jpg
+DualShock 4|Evan-Amos|https://commons.wikimedia.org/wiki/File:DualShock_4.jpg|Public domain|https://commons.wikimedia.org/wiki/File:DualShock_4.jpg
+Xbox Series Carbon Black|uKER|https://commons.wikimedia.org/wiki/File:Xbox_Series_Controller_Carbon_Black.jpg|CC BY-SA 4.0|https://creativecommons.org/licenses/by-sa/4.0/
+Xbox Elite|Mliu92|https://commons.wikimedia.org/wiki/File:Xbox_One_Elite_Controller_%28front%29.jpg|CC BY-SA 3.0|https://creativecommons.org/licenses/by-sa/3.0/
+Xbox One|Evan-Amos|https://commons.wikimedia.org/wiki/File:Microsoft-Xbox-One-controller.jpg|Public domain|https://commons.wikimedia.org/wiki/File:Microsoft-Xbox-One-controller.jpg
+Xbox 360|Evan-Amos|https://commons.wikimedia.org/wiki/File:Xbox-360-Wireless-Controller-White.jpg|Public domain|https://commons.wikimedia.org/wiki/File:Xbox-360-Wireless-Controller-White.jpg

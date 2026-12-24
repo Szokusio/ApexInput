@@ -1,0 +1,8 @@
+/target
+.env*
+profiles.json*
+/pkg/
+*.pkg.tar.zst
+*.AppImage
+/.vscode/
+/.idea/

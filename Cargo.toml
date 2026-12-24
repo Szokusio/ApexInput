@@ -1,0 +1,14 @@
+[package]
+name = "apexinput"
+version = "1.0.3"
+publish = false
+edition = "2024"
+authors = ["Szokusio1337"]
+
+[dependencies]
+eframe = "0.38.1"
+evdev = "0.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+ksni = { version = "0.3.9", features = ["blocking"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
