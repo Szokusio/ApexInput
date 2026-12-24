@@ -1,5 +1,8 @@
 # ApexInput
 
+> [!NOTE]
+> W ApexInput mogą się jeszcze zdarzyć drobne niedociągnięcia. Będę się starał, żeby z każdą aktualizacją aplikacja działała sprawniej, wyglądała lepiej i była wygodniejsza w obsłudze. Jeśli zauważysz coś do poprawy, [daj mi znać](https://github.com/Szokusio/ApexInput/issues)!
+
 **Kalibracja kierownic i pedałów, wirtualna kierownica oraz diagnostyka padów na Linuksie.**
 Linux · Wayland · evdev + uinput · PL / EN · Autor [Szokusio1337](https://github.com/Szokusio)
 
