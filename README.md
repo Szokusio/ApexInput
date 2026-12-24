@@ -1,12 +1,31 @@
 # ApexInput
 
+**Polski** · [English](README.en.md)
+
 > [!NOTE]
-> W ApexInput mogą się jeszcze zdarzyć drobne niedociągnięcia. Będę się starał, żeby z każdą aktualizacją aplikacja działała sprawniej, wyglądała lepiej i była wygodniejsza w obsłudze. Jeśli zauważysz coś do poprawy, [daj mi znać](https://github.com/Szokusio/ApexInput/issues)!
+> **100% vibe coded.** Całą aplikację napisałem z pomocą AI. U mnie na Linuksie sprawdza się podczas grania, ale na innym sprzęcie mogą się jeszcze pojawić drobne niedociągnięcia. Będę pracował nad tym, żeby z każdą aktualizacją działała sprawniej i wyglądała lepiej. Jeśli coś zauważysz, [daj mi znać](https://github.com/Szokusio/ApexInput/issues)!
 
-**Kalibracja kierownic i pedałów, wirtualna kierownica oraz diagnostyka padów na Linuksie.**
-Linux · Wayland · evdev + uinput · PL / EN · Autor [Szokusio1337](https://github.com/Szokusio)
+ApexInput pomaga skalibrować kierownicę i pedały, sprawdzić pada i znaleźć przyczynę drgań osi. Na Linuksie możesz też połączyć kierownicę, pedały USB i skrzynię biegów w jeden wirtualny kontroler.
 
-[Pobierz AppImage lub pakiet Arch / CachyOS](https://github.com/Szokusio/ApexInput/releases/latest) · [Historia zmian](CHANGELOG.md) · [Zgłoś problem](https://github.com/Szokusio/ApexInput/issues)
+**[Pobierz na Linux](https://github.com/Szokusio/ApexInput/releases/latest)** · **[Windows Preview](https://github.com/Szokusio/ApexInput/releases/tag/windows-v1.0.3-preview.1)** · [Historia zmian](CHANGELOG.md) · Autor [Szokusio1337](https://github.com/Szokusio)
+
+## Open source i współpraca
+
+Cały kod ApexInput jest **open source** na licencji [GPL-3.0-only](LICENSE). Śmiało [zrób fork](https://github.com/Szokusio/ApexInput/fork), dodaj obsługę swojego kontrolera, popraw wygląd albo napraw błąd. Chętnie sprawdzę Twój [pull request](https://github.com/Szokusio/ApexInput/pulls). Jeśli testujesz sprzęt, dopisz model, system i to, co udało Ci się sprawdzić. Zdjęcia mają osobne licencje podane poniżej.
+
+## Windows 10/11 x64 · Preview 1
+
+Pobierz [ApexInput-Windows-x64-Preview-1.exe](https://github.com/Szokusio/ApexInput/releases/download/windows-v1.0.3-preview.1/ApexInput-Windows-x64-Preview-1.exe) i uruchom bez instalacji. Plik nie ma podpisu cyfrowego. To wydanie testowe, jeszcze niesprawdzone na fizycznym komputerze z Windows i kierownicą.
+
+1. Wybierz kontroler wykryty przez Windows. Porusz osią i obserwuj odczyt, żeby ją rozpoznać. Przyciski i krzyżaki POV widać pod osiami.
+2. Przy najniższym odczycie kliknij **Min**, przy najwyższym **Max**. Dla kierownicy ustaw koło na wprost i kliknij **Środek**. Dla pedału zaznacz **Pedał** i w razie potrzeby **Odwróć**.
+3. Dobierz martwą strefę. **Reset** przywraca ustawienia jednej osi. Aplikacja zapamiętuje kalibrację urządzeń, wybór kontrolera i język.
+
+**Zmiany dotyczą tylko podglądu.** Gry nadal dostają oryginalny sygnał. Windows Preview nie obsługuje wirtualnego wyjścia, trybu wyłącznego ani profili gier. Do kompilacji ze źródeł na Windows użyj Rust MSVC i narzędzi kompilacji C++, a następnie wykonaj `cargo build --release --locked`.
+
+## Linux · wersja stabilna
+
+Poniższe funkcje i instrukcje dotyczą Linuksa.
 
 | DualSense | Xbox Series |
 | --- | --- |
@@ -53,7 +72,7 @@ Rozpoznawanie łączy kod producenta i produktu, nazwę, możliwości evdev oraz
 
 **Korekty gamepada działają tylko w podglądzie ApexInput.** Rozpoznane pady są wykluczone z Virtual Wheel, także jako dodatkowe źródła. Program nie ustawia dla nich EVIOCGRAB ani nie zmienia konfiguracji Steam Input.
 
-1. Wybierz pad i otwórz **Kalibracja**. Jeśli osie mają nietypowe kody, użyj **Przypisanie osi pada** i ustaw LX, LY, RX, RY, LT i RT. Trigger cyfrowy daje tylko stany zwolniony i wciśnięty.
+1. Wybierz pad i otwórz **Test pada**. Jeśli osie mają nietypowe kody, użyj **Przypisanie osi pada** i ustaw LX, LY, RX, RY, LT i RT. Trigger cyfrowy daje tylko stany zwolniony i wciśnięty.
 2. Puść drążki i ustaw osobno środek każdego analoga. Włącz kompensację dryfu. Dobierz radialną i zewnętrzną strefę martwą, próg Anti-Jitter, czułość, wykładnik oraz odwrócenie osi. Dla triggerów zapisz osobno minimum i maksimum.
 3. Wyczyść pomiary, wykonaj pełne okręgi i wciśnij triggery. Obręcz pokazuje surową pozycję, punkt w kolorze akcentu oznacza pozycję po korektach. Historia obejmuje do 160 zmian na drążek. Maksima czterech kierunków są liczone z surowych próbek w wątku wejścia.
 4. Ustawienia trafiają do bieżącego profilu pada. Starsze profile bez tej sekcji dostają domyślne parametry podglądu. Dostęp do panelu dotykowego Sony zależy od zgodnego węzła evdev, uprawnień i obsługi ABS_X/Y. Widok pokazuje pojedynczy kontakt i klik, jeśli są dostępne.
