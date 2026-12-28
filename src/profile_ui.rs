@@ -231,7 +231,6 @@ impl Panel {
 }
 
 pub fn preferences(ui: &mut Ui, profiles: &mut Profiles) {
-    ui.heading(tr("Ustawienia", "Settings"));
     card(ui, |ui| {
         ui.strong("Język / Language");
         let mut language = profiles.language();
@@ -253,12 +252,11 @@ pub fn preferences(ui: &mut Ui, profiles: &mut Profiles) {
 }
 
 pub fn about(ui: &mut Ui) {
-    ui.heading(tr("O programie", "About"));
     card(ui, |ui| {
         ui.label(RichText::new(crate::TITLE).color(accent()).size(22.));
         ui.label(localized!(
-            "Wersja {} Stable  ·  Autor {}",
-            "Version {} Stable  ·  Author {}",
+            "Wersja {}  ·  Autor {}",
+            "Version {}  ·  Author {}",
             env!("CARGO_PKG_VERSION"),
             env!("CARGO_PKG_AUTHORS")
         ));
@@ -267,8 +265,8 @@ pub fn about(ui: &mut Ui) {
         let credits = tr("Źródła zdjęć i licencje", "Photo credits and licenses");
         ui.collapsing(credits, |ui| {
             ui.label(tr(
-                "Maskowane zdjęcia z nakładką zachowują licencje oryginałów.",
-                "Masked photos with live controls retain the original licenses.",
+                "Archiwalne zdjęcia z wcześniejszych wersji zachowują licencje oryginałów.",
+                "Archived photos from earlier versions retain their original licenses.",
             ));
             for row in include_str!("../assets/pads/credits.txt").lines() {
                 let mut parts = row.split('|');

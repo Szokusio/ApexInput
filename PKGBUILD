@@ -1,7 +1,7 @@
 BUILDDIR="$startdir/target/makepkg"
 pkgname=apexinput
-pkgver=1.0.3
-pkgrel=2
+pkgver=1.2.0
+pkgrel=1
 conflicts=("szokusio-wheel-control-center")
 pkgdesc='Local wheel calibration and virtual controller for Linux'
 arch=('x86_64')

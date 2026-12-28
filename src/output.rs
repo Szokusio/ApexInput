@@ -718,6 +718,32 @@ mod tests {
     }
 
     #[test]
+    fn rotation_presets_reach_quantized_endpoints_and_return_to_zero() {
+        for physical in crate::settings::Rotation::PRESETS.into_iter().chain([812]) {
+            for precision in [None, Some(crate::precision::Config::default())] {
+                for mapped in [physical, physical / 2] {
+                    let mut rig = Rig::new();
+                    rig.s.rotation.set_physical(physical);
+                    rig.s.rotation.mapped = mapped;
+                    rig.s.precision = precision;
+                    let (code, reference, config) = rig.s.steering().unwrap();
+                    rig.filter = crate::input::SteeringFilter::new(code, reference, config);
+                    for value in [0, -32768, 0, 32767, 0] {
+                        // A second snapshot confirms a fast movement in Balanced.
+                        let _ = rig.sample([value, 0, 0, 0]);
+                        let report = rig.sample([value, 0, 0, 0]);
+                        assert_eq!(
+                            report.axes,
+                            [value, 0, 0, 0, 0, 0],
+                            "{physical}° → {mapped}°"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sixty_seconds_of_idle_noise_have_zero_output_events() {
         let mut rig = Rig::new();
         let start = rig.now;

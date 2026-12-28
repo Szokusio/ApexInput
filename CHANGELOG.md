@@ -2,6 +2,17 @@
 
 ApexInput (dawniej Szokusio Wheel Control Center). Numer wersji programu pochodzi z `Cargo.toml`. Wpisy 0.2.1 i 0.2.2 opisują etapy rozwoju, które w pliku Cargo miały jeszcze numer 0.2.0.
 
+## 1.2.0 · Linux
+
+- Przebudowano nawigację, pulpit i układ na wąskich ekranach. Dodano stały dostęp do zatrzymania wyjścia, skróty kalibracji oraz osobne widoki urządzeń, filtrów i mapowania przycisków.
+- Dodano osiem ustawień obrotu od 90° do 1080°, zakres własny oraz opcjonalny odczyt `range` z sysfs kierownicy HID. Wcześniejsze profile z zapisanymi kątami pozostają ręczne. Węższy zakres wirtualny zachowuje kalibrację i nie zatrzymuje rysunku kierownicy na programowym ograniczniku.
+- Zastąpiono zdjęcia padów sześcioma rysunkami wektorowymi z automatycznym lub ręcznym wyborem modelu. Odświeżono kierownice i pedały. Czyszczenie pomiarów pada działa niezależnie od edycji profilu.
+- W diagnostyce dodano informacje o sterowniku, czytelniejsze wykresy i eksport CSV w tle. Dla padów wyświetlane są surowe osie i dane połączenia.
+- Dodano zaawansowane filtrowanie skrętu w profilach urządzeń. Nowe profile startują z Balanced. Można wybrać surowe wejście, mocniejszy wariant Precyzja lub dotychczasowy tryb klasyczny.
+- Dodano skalowaną strefę środka, histerezę 32/64, wygładzanie zależne od szybkości skrętu i potwierdzanie nagłych skoków. Nowy tor omija klasyczne filtry i interpolację skrętu.
+- Dodano czterosekundowy pomiar szumu z zatwierdzaniem środka i progów oraz wykres drgań przed i po filtracji. Wątek wejścia uwzględnia każde odebrane zdarzenie skrętu w trybie zaawansowanym.
+- Dodano testy sekwencji GT900, histerezy, ruchu, różnych zakresów i odrzucania pomiaru po poruszeniu kołem.
+
 ## Windows 1.0.3 Preview 1
 
 - Pierwszy podgląd kontrolerów Windows przez RawGameController. Kalibracja, martwe strefy i odwracanie osi działają lokalnie w podglądzie.

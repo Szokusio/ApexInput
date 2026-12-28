@@ -10,11 +10,17 @@ use crate::{
 use eframe::egui::{self, RichText, Ui, pos2, vec2};
 
 /// Returns true when the user requests calibration.
-pub fn show(ui: &mut Ui, axes: &[Axis], role: Role, settings: &mut Settings) -> bool {
+pub fn show(
+    ui: &mut Ui,
+    axes: &[Axis],
+    role: Role,
+    settings: &mut Settings,
+    detected: Option<u16>,
+) -> bool {
     if role == Role::Steering && settings.bindings.contains_key(&role) {
         crate::stabilization::center_button(ui, settings, axes);
         let c = &settings.stabilization;
-        if c.idle && c.steering {
+        if settings.precision.is_none() && c.idle && c.steering {
             ui.colored_label(
                 muted(),
                 localized!(
@@ -46,21 +52,23 @@ pub fn show(ui: &mut Ui, axes: &[Axis], role: Role, settings: &mut Settings) -> 
         });
         if role == Role::Steering {
             ui.separator();
-            rotation_editor(ui, &mut settings.rotation);
+            rotation_editor(ui, &mut settings.rotation, detected);
             ui.separator();
-            filter_editor(ui, &mut settings.filter, axis);
-            ui.separator();
-            if let Some(axis) = axis {
-                center_editor(
-                    ui,
-                    &mut settings.rotation,
-                    settings.manual_center,
-                    &mut settings.revision,
-                    axis,
-                    binding.calibration,
-                );
+            if settings.precision.is_none() {
+                filter_editor(ui, &mut settings.filter, axis);
+                ui.separator();
+                if let Some(axis) = axis {
+                    center_editor(
+                        ui,
+                        &mut settings.rotation,
+                        settings.manual_center,
+                        &mut settings.revision,
+                        axis,
+                        binding.calibration,
+                    );
+                }
+                ui.separator();
             }
-            ui.separator();
             if let Some(reading) =
                 axis.and_then(|a| binding.read(role, a, settings.rotation, settings.filter))
             {
@@ -83,13 +91,18 @@ pub fn show(ui: &mut Ui, axes: &[Axis], role: Role, settings: &mut Settings) -> 
                     ui,
                     &reading,
                     settings.rotation.physical,
-                    settings.filter.enabled,
+                    settings
+                        .precision
+                        .map_or(settings.filter.enabled, |c| c.enabled),
                 );
             }
         }
         ui.separator();
         response_editor(ui, &mut binding.response);
         ui.separator();
+        if role == Role::Steering && settings.precision.is_some() {
+            return;
+        }
         let ms = &mut settings.smoothing_ms[role as usize];
         ui.strong(tr("Wygładzanie adaptacyjne", "Adaptive smoothing"));
         ui.horizontal_wrapped(|ui| {
@@ -309,31 +322,96 @@ fn center_editor(
     });
 }
 
-fn rotation_editor(ui: &mut Ui, rotation: &mut Rotation) {
+fn rotation_editor(ui: &mut Ui, rotation: &mut Rotation, detected: Option<u16>) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(tr("Obrót fizyczny", "Physical rotation"));
+        ui.strong(tr("Obrót fizyczny", "Physical rotation"));
         let mut physical = rotation.physical;
-        if ui
+        let mut custom = false;
+        let mode = if rotation.auto_range {
+            "Auto".to_string()
+        } else if Rotation::PRESETS.contains(&physical) {
+            format!("{physical}°")
+        } else {
+            tr("Własny", "Custom").to_owned()
+        };
+        egui::ComboBox::from_id_salt("physical_rotation")
+            .width(104.)
+            .selected_text(mode)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(rotation.auto_range, "Auto").clicked() {
+                    rotation.auto_range = true;
+                }
+                for value in Rotation::PRESETS {
+                    if ui
+                        .selectable_label(
+                            !rotation.auto_range && value == physical,
+                            format!("{value}°"),
+                        )
+                        .clicked()
+                    {
+                        rotation.auto_range = false;
+                        physical = value;
+                    }
+                }
+                if ui
+                    .selectable_label(
+                        !rotation.auto_range && !Rotation::PRESETS.contains(&physical),
+                        tr("Własny", "Custom"),
+                    )
+                    .clicked()
+                {
+                    rotation.auto_range = false;
+                    custom = true;
+                }
+            });
+        let entry = ui
             .add(
                 egui::DragValue::new(&mut physical)
-                    .range(1..=2520)
+                    .range(1..=Rotation::MAX)
                     .suffix("°"),
             )
-            .changed()
-        {
-            rotation.set_physical(physical);
+            .on_hover_text(tr(
+                "Wpisz pełny obrót od oporu do oporu. Edycja wyłącza Auto.",
+                "Enter full lock-to-lock travel. Editing turns off Auto.",
+            ));
+        if custom {
+            entry.request_focus();
         }
-        ui.label(tr("Zakres programowy", "Mapped range"));
+        if entry.changed() {
+            rotation.auto_range = false;
+        }
+        rotation.set_physical(physical);
+    });
+    let hint = match detected {
+        Some(value) if rotation.auto_range && value != rotation.physical => localized!(
+            "Sterownik zgłasza {value}°. Ustaw osie neutralnie.",
+            "Driver reports {value}°. Center all controls."
+        ),
+        Some(value) => localized!("Sterownik zgłasza {value}°.", "Driver reports {value}°."),
+        None => tr(
+            "Brak danych sterownika. Sprawdź obrót od oporu do oporu.",
+            "No driver range. Check the lock-to-lock angle.",
+        )
+        .to_owned(),
+    };
+    ui.colored_label(muted(), hint);
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(tr("Zakres wirtualny", "Virtual range"));
         ui.add(
             egui::DragValue::new(&mut rotation.mapped)
                 .range(1..=rotation.physical)
                 .suffix("°"),
-        );
+        )
+        .on_hover_text(tr(
+            "Pełne wychylenie przed korektą czułości. Kalibracja pozostaje bez zmian.",
+            "Full travel before sensitivity adjustment. Calibration stays unchanged.",
+        ));
         if ui.button("1 : 1").clicked() {
             rotation.mapped = rotation.physical;
         }
+        let lock = f32::from(rotation.mapped) / 2.;
+        ui.colored_label(muted(), localized!("Próg ±{lock:.1}°", "Limit ±{lock:.1}°"));
     });
-    ui.colored_label(muted(), tr("Wpisz pełny obrót od oporu do oporu. Węższy zakres programowy zwiększa reakcję bez zmiany fizycznych ograniczników.", "Enter the full lock-to-lock rotation. A narrower mapped range increases response without changing physical stops."));
 }
 
 fn response_editor(ui: &mut Ui, response: &mut Response) {
@@ -346,6 +424,10 @@ fn response_editor(ui: &mut Ui, response: &mut Response) {
                 .suffix("%")
                 .text(tr("Martwa strefa", "Dead zone")),
         )
+        .on_hover_text(tr(
+            "Pomija drobne ruchy wokół środka lub zwolnionego pedału.",
+            "Ignores small movements near center or pedal rest.",
+        ))
         .changed()
     {
         response.dead_zone = percent / 100.;
@@ -355,12 +437,20 @@ fn response_editor(ui: &mut Ui, response: &mut Response) {
             .fixed_decimals(2)
             .suffix("×")
             .text(tr("Czułość", "Sensitivity")),
-    );
+    )
+    .on_hover_text(tr(
+        "Mnożnik sygnału po zastosowaniu krzywej. Powyżej 1 pełny sygnał pojawia się wcześniej.",
+        "Multiplies the signal after the curve. Above 1, full output is reached earlier.",
+    ));
     ui.add(
         egui::Slider::new(&mut response.exponent, 0.25..=3.)
             .fixed_decimals(2)
             .text(tr("Wykładnik krzywej", "Curve exponent")),
-    );
+    )
+    .on_hover_text(tr(
+        "Powyżej 1 początek ruchu jest łagodniejszy. Poniżej 1 reakcja jest szybsza.",
+        "Above 1, initial movement is gentler. Below 1, response is faster.",
+    ));
     ui.horizontal_wrapped(|ui| {
         for (label, exponent) in [
             (tr("Łagodna", "Gentle"), 1.8),

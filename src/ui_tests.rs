@@ -44,7 +44,7 @@ impl Editor {
         let output = self.ctx.run_ui(input, |ui| {
             let axes = std::slice::from_ref(&self.axis);
             if self.tuning {
-                crate::tuning::show(ui, axes, self.role, &mut self.settings);
+                crate::tuning::show(ui, axes, self.role, &mut self.settings, None);
             } else {
                 self.wizard.show(ui, axes, self.role, &mut self.settings);
             }
@@ -203,7 +203,7 @@ fn application_icon_decodes() {
     assert_eq!((icon.width, icon.height), (256, 256));
 }
 
-fn gamepad_fixture() -> crate::input::Controller {
+pub(crate) fn gamepad_fixture() -> crate::input::Controller {
     use crate::devices::{Info, Kind};
     let axes = [
         Code::ABS_X,
@@ -328,4 +328,250 @@ fn render_dashboards_without_hardware() {
         out.drop_without_applying_deltas();
     }
     assert!(before == settings);
+}
+
+use crate::{App, Page, desktop::Desktop, devices::Kind, input::Monitor, profiles::Profiles};
+
+pub(crate) const PAGES: [Page; 13] = [
+    Page::Dashboard,
+    Page::Details,
+    Page::Tuning,
+    Page::Calibration,
+    Page::Stabilization,
+    Page::Mapping,
+    Page::Output,
+    Page::Diagnostics,
+    Page::Profiles,
+    Page::Customize,
+    Page::Preferences,
+    Page::About,
+    Page::Gamepad,
+];
+
+pub(crate) fn isolated_app() -> App {
+    let mut pad = gamepad_fixture();
+    pad.axes[0].value = 175;
+    pad.axes[4].value = 80;
+    pad.axes[5].value = 211;
+    pad.path = "test-pad".into();
+    let mut sample = crate::pad::Sample::default();
+    sample.update(Default::default(), &pad);
+    pad.pad = sample;
+    let mut wheel = pad.clone();
+    wheel.info.kind = Kind::Wheel;
+    wheel.name = "Cobra Rally GT900".into();
+    wheel.info.model = wheel.name.clone();
+    wheel.info.vendor = "Cobra".into();
+    wheel.info.touch = false;
+    wheel.ids = "11ff:0511".into();
+    wheel.path = "test-wheel".into();
+    wheel.identity = "11ff:0511:test".into();
+    wheel.axes[0].value = 142;
+    wheel.axes[1].code = Code::ABS_GAS;
+    wheel.axes[1].value = 170;
+    wheel.axes[2].code = Code::ABS_BRAKE;
+    wheel.axes[2].value = 59;
+    wheel.axes[3].value = 123;
+    wheel.axes.truncate(4);
+    let mut app = App::new(
+        None,
+        Profiles::isolated(),
+        Desktop::isolated(),
+        Monitor::isolated(),
+    );
+    app.monitor.state.lock().unwrap().devices = vec![wheel.clone(), pad];
+    app.tick();
+    let s = app
+        .sessions
+        .get_mut(&wheel.identity)
+        .unwrap()
+        .settings_mut();
+    let clutch = &wheel.axes[3];
+    s.assign(
+        Role::Clutch,
+        clutch,
+        crate::mapping::Calibration::from_axis(clutch),
+    )
+    .unwrap();
+    let mut records = app.monitor.records.lock().unwrap();
+    let r = records.entry(wheel.identity.clone()).or_default();
+    r.push(&wheel, s, 0, 0, None, Default::default());
+    drop(records);
+    app
+}
+
+#[test]
+fn pages_fit_windows_and_handle_disconnect() {
+    let mut app = isolated_app();
+    let wheel = app.selected.clone();
+    for (w, h, dpi) in [
+        (800., 600., 1.),
+        (800., 600., 2.),
+        (1280., 720., 1.),
+        (1920., 1080., 1.5),
+        (2560., 1440., 2.),
+    ] {
+        let ctx = Context::default();
+        for preset in [0, 6] {
+            let a = &mut app.prefs.appearance;
+            a.colors = crate::customize::palette(preset);
+            a.preset = preset;
+            a.animations = false;
+            theme::apply(&ctx, a);
+            crate::i18n::set(if preset == 0 {
+                crate::i18n::Language::Pl
+            } else {
+                crate::i18n::Language::En
+            });
+            for page in PAGES {
+                app.selected = if page == Page::Gamepad {
+                    "controller-one".into()
+                } else {
+                    wheel.clone()
+                };
+                app.navigate(page, Role::Steering);
+                let mut input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h) / dpi)),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(dpi);
+                let output = ctx.run_ui(input, |ui| app.render(ui));
+                assert_eq!(app.page, page);
+                for shape in &output.shapes {
+                    if let Shape::Text(t) = &shape.shape {
+                        let bounds = t.visual_bounding_rect();
+                        if bounds.intersects(shape.clip_rect) {
+                            assert!(
+                                bounds.right() <= w / dpi + 1.,
+                                "{page:?} {w} {dpi} {:?} {bounds:?}",
+                                t.galley.text()
+                            );
+                        }
+                    }
+                }
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+    crate::i18n::set(crate::i18n::Language::Pl);
+    let ctx = Context::default();
+    theme::install(&ctx);
+    let disconnected = std::mem::take(&mut app.monitor.state.lock().unwrap().devices);
+    ctx.run_ui(Default::default(), |ui| app.render(ui))
+        .drop_without_applying_deltas();
+    assert_eq!(app.page, Page::Dashboard);
+    app.monitor.state.lock().unwrap().devices = disconnected;
+    ctx.run_ui(Default::default(), |ui| app.render(ui))
+        .drop_without_applying_deltas();
+    assert_eq!(app.selected, "controller-one");
+    assert!(!Page::Output.available(Some(true)));
+    assert!(app.dirty.is_empty());
+}
+
+#[test]
+fn detected_rotation_waits_for_neutral_and_respects_manual_override() {
+    let mut app = isolated_app();
+    let id = app.selected.clone();
+    app.monitor.state.lock().unwrap().devices[0]
+        .info
+        .rotation_range = Some(540);
+    app.tick();
+    assert_eq!(app.sessions[&id].current().settings.rotation.physical, 900);
+    {
+        let mut state = app.monitor.state.lock().unwrap();
+        let d = &mut state.devices[0];
+        d.pressed.clear();
+        for a in &mut d.axes {
+            a.value = if a.code == Code::ABS_X { 127 } else { 0 };
+        }
+    }
+    app.tick();
+    let r = &mut app.sessions.get_mut(&id).unwrap().settings_mut().rotation;
+    assert_eq!((r.physical, r.mapped), (540, 540));
+    r.auto_range = false;
+    r.set_physical(672);
+    app.tick();
+    assert_eq!(app.sessions[&id].current().settings.rotation.physical, 672);
+}
+
+#[test]
+fn range_menu_changes_only_rotation() {
+    let mut editor = Editor::new(Role::Steering);
+    editor.click("ABS_Z");
+    editor.click("Zastosuj kalibrację");
+    editor.tuning = true;
+    let original = editor.settings.bindings.clone();
+    editor.settings.rotation.auto_range = true;
+    editor.click("Auto");
+    editor.click("540°");
+    assert_eq!(editor.settings.rotation.physical, 540);
+    assert!(!editor.settings.rotation.auto_range);
+    editor.settings.rotation.mapped = 270;
+    editor.click("1 : 1");
+    assert_eq!(editor.settings.rotation.mapped, 540);
+    assert!(editor.settings.bindings == original);
+}
+
+#[test]
+fn pad_lab_clear_is_independent_of_profile_and_wheel_diagnostics() {
+    let mut app = isolated_app();
+    app.selected = "controller-one".into();
+    app.prefs.appearance.animations = false;
+    let ctx = Context::default();
+    theme::apply(&ctx, &app.prefs.appearance);
+    let id = app.selected.clone();
+    let before = app.sessions[&id].clone();
+    let sample = app.monitor.state.lock().unwrap().devices[1].pad;
+    app.monitor
+        .records
+        .lock()
+        .unwrap()
+        .entry(id.clone())
+        .or_default()
+        .pad
+        .observe(sample, before.current().settings.pad);
+    let frame = |app: &mut App, events| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100., 850.))),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.render(ui));
+        let labels: std::collections::HashMap<String, Pos2> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.visual_bounding_rect().center(),
+                )),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        labels
+    };
+    app.navigate(Page::Gamepad, Role::Steering);
+    let labels = frame(&mut app, vec![]);
+    let pos = labels["Wyczyść pomiary"];
+    assert!(labels.keys().any(|label| label.starts_with("←0% →38%")));
+    let click = |pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Default::default(),
+    };
+    frame(&mut app, vec![Event::PointerMoved(pos), click(true)]);
+    frame(&mut app, vec![click(false)]);
+    let cleared = frame(&mut app, vec![]);
+    assert!(!cleared.keys().any(|label| label.starts_with("←0% →38%")));
+    assert!(app.sessions[&id] == before);
+    app.navigate(Page::Diagnostics, Role::Steering);
+    let labels = frame(&mut app, vec![]);
+    assert!(labels.contains_key("Surowe wartości osi"));
+    assert!(!labels.contains_key("Zmiany skrętu"));
 }

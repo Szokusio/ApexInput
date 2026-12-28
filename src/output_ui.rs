@@ -106,15 +106,60 @@ pub fn preview(
     result
 }
 
+fn valid_axes(source: &Controller, settings: &Settings) -> bool {
+    !source.info.kind.pad()
+        && settings.reading(Role::Steering, &source.axes).is_some()
+        && settings
+            .bindings
+            .keys()
+            .all(|role| settings.reading(*role, &source.axes).is_some())
+}
+
+impl Preview {
+    pub fn start(
+        &self,
+        ui: &mut Ui,
+        source: &Controller,
+        settings: &Settings,
+        monitor: &Monitor,
+        exclusive: bool,
+        automatic: bool,
+    ) {
+        use crate::exclusive::Mode;
+        let mode = if automatic {
+            Mode::Auto
+        } else if exclusive && source.can_grab {
+            Mode::Manual
+        } else {
+            Mode::Shared
+        };
+        let ready = self.ready
+            && self.axes.iter().flatten().all(|v| v.abs() <= 0.02)
+            && valid_axes(source, settings)
+            && (!automatic || source.can_grab);
+        let label = if mode == Mode::Shared {
+            tr("Włącz wyjście", "Start output")
+        } else {
+            tr("Włącz tryb wyłączny", "Start exclusive output")
+        };
+        let button=ui.add_enabled(ready,primary(label))
+            .on_disabled_hover_text(tr("Sprawdź przypisania i źródła USB w sekcji Wirtualna kierownica. Zwolnij dodatkowe przyciski i pedały.","Check assignments and USB sources under Virtual wheel. Release linked buttons and pedals."))
+            .on_hover_text(if mode==Mode::Shared{tr("Uruchom SWCC Virtual Wheel przez uinput.","Start SWCC Virtual Wheel using uinput.")}else{tr("EVIOCGRAB zablokuje dostęp innych aplikacji do zdarzeń przechwyconych interfejsów.","EVIOCGRAB blocks other applications from reading events on captured interfaces.")});
+        if button.clicked() {
+            monitor.enable(&source.identity, settings, mode);
+        }
+    }
+}
+
 pub fn show(
     ui: &mut Ui,
     source: &Controller,
-    settings: &mut Settings,
+    settings: &Settings,
     current: &Status,
     monitor: &Monitor,
     (exclusive, automatic): (&mut bool, bool),
     linked: Preview,
-) -> bool {
+) {
     card(ui, |ui| {
         ui.heading(output::NAME);
         match current {
@@ -196,37 +241,10 @@ pub fn show(
                         ),
                     );
                 }
-                let ready = settings.reading(Role::Steering, &source.axes).is_some()
-                    && settings
-                        .bindings
-                        .keys()
-                        .all(|role| settings.reading(*role, &source.axes).is_some());
-                if !ready {
+                if !valid_axes(source, settings) {
                     ui.colored_label(warning(), output::Fault::Calibration.to_string());
                 }
-                if ui
-                    .add_enabled(
-                        linked.ready
-                            && linked.axes.iter().flatten().all(|v| v.abs() <= 0.02)
-                            && ready
-                            && (!automatic || source.can_grab),
-                        primary(tr("Włącz wirtualną kierownicę", "Enable virtual wheel")),
-                    )
-                    .clicked()
-                {
-                    use crate::exclusive::Mode;
-                    monitor.enable(
-                        &source.identity,
-                        settings,
-                        if automatic {
-                            Mode::Auto
-                        } else if *exclusive {
-                            Mode::Manual
-                        } else {
-                            Mode::Shared
-                        },
-                    );
-                }
+                linked.start(ui, source, settings, monitor, *exclusive, automatic);
             }
         }
         ui.colored_label(
@@ -239,7 +257,7 @@ pub fn show(
         ui.separator();
         egui::Grid::new("output_axes")
             .num_columns(3)
-            .spacing([16., 8.])
+            .spacing([10., 8.])
             .show(ui, |ui| {
                 for (role, code) in Role::ALL.into_iter().zip(output::AXES) {
                     ui.strong(role.label());
@@ -259,11 +277,14 @@ pub fn show(
                 }
             });
     });
+}
+
+pub fn mapping(ui: &mut Ui, source: &Controller, settings: &mut Settings) -> bool {
     let mut changed = false;
-    ui.add_space(5.);
+
     card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.heading(tr("Mapowanie przycisków", "Button mapping"));
+            ui.heading(output::NAME);
             if ui
                 .add_enabled(
                     !settings.buttons.is_empty(),
@@ -280,41 +301,49 @@ pub fn show(
         if source.buttons.is_empty() {
             ui.label(tr("Brak przycisków kontrolera.", "No controller buttons."));
         }
-        egui::Grid::new("output_buttons")
-            .num_columns(3)
-            .spacing([16., 8.])
-            .show(ui, |ui| {
-                for (index, &key) in source.buttons.iter().enumerate() {
-                    let pressed = source.pressed.contains(&key);
-                    let color = if pressed { accent() } else { muted() };
-                    ui.colored_label(color, egui::RichText::new(format!("{key:?}")).monospace());
-                    let mut target = output::destination(settings, index, key);
-                    let before = target;
-                    let label = |n: u8| {
-                        if n == 0 {
-                            tr("Wyłączony", "Disabled").to_string()
-                        } else {
-                            localized!("Przycisk {n}", "Button {n}")
+        let narrow = ui.available_width() < 400.;
+        let label_width =
+            (ui.available_width() - if narrow { 130. } else { 242. }).clamp(74., 210.);
+        for (index, &key) in source.buttons.iter().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                let pressed = source.pressed.contains(&key);
+                let color = if pressed { accent() } else { muted() };
+                ui.add_sized(
+                    [label_width, ui.spacing().interact_size.y],
+                    egui::Label::new(
+                        egui::RichText::new(format!("{key:?}"))
+                            .monospace()
+                            .color(color),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(format!("{key:?}"));
+                let mut target = output::destination(settings, index, key);
+                let before = target;
+                let label = |n: u8| {
+                    if n == 0 {
+                        tr("Wyłączony", "Disabled").to_string()
+                    } else {
+                        localized!("Przycisk {n}", "Button {n}")
+                    }
+                };
+                egui::ComboBox::from_id_salt(("map", key.0))
+                    .selected_text(label(target))
+                    .width(if narrow { 118. } else { 145. })
+                    .show_ui(ui, |ui| {
+                        for n in 0..=output::BUTTONS {
+                            ui.selectable_value(&mut target, n, label(n));
                         }
-                    };
-                    egui::ComboBox::from_id_salt(("map", key.0))
-                        .selected_text(label(target))
-                        .width(135.)
-                        .show_ui(ui, |ui| {
-                            for n in 0..=output::BUTTONS {
-                                ui.selectable_value(&mut target, n, label(n));
-                            }
-                        });
-                    if before != target {
-                        settings.buttons.insert(key.0, target);
-                        changed = true;
-                    }
-                    if pressed {
-                        ui.colored_label(accent(), tr("Wciśnięty", "Pressed"));
-                    }
-                    ui.end_row();
+                    });
+                if before != target {
+                    settings.buttons.insert(key.0, target);
+                    changed = true;
+                }
+                if pressed && !narrow {
+                    ui.colored_label(accent(), tr("Wciśnięty", "Pressed"));
                 }
             });
+        }
     });
     changed
 }
@@ -357,6 +386,7 @@ pub fn links(
                     ui.label(label);
                     egui::ComboBox::from_id_salt(("usb", i))
                         .selected_text(selected)
+                        .truncate()
                         .width(ui.available_width().min(380.))
                         .show_ui(ui, |ui| {
                             ui.selectable_value(id, None, local);

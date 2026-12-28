@@ -1,6 +1,6 @@
 [package]
 name = "apexinput"
-version = "1.0.3"
+version = "1.2.0"
 publish = false
 license = "GPL-3.0-only"
 repository = "https://github.com/Szokusio/ApexInput"
@@ -10,7 +10,6 @@ authors = ["Szokusio1337"]
 [dependencies]
 eframe = "0.38.1"
 serde = { version = "1.0.230", features = ["derive"] }
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 serde_json = "1.0.157"

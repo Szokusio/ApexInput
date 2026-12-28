@@ -65,7 +65,7 @@ impl Smoothing {
             if sample {
                 axis.smoothed[i] = None;
                 let ms = s.smoothing_ms[i];
-                if ms == 0 {
+                if ms == 0 || (i == 0 && s.precision.is_some()) {
                     self.0[i] = None;
                     continue;
                 }

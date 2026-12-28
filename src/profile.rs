@@ -43,9 +43,10 @@ impl Profile {
         let s = &self.settings;
         let r = s.rotation;
         if !s.pad.valid()
+            || s.precision.is_some_and(|p| !p.valid())
             || !s.stabilization.valid()
             || s.smoothing_ms.iter().any(|&ms| ms > 50)
-            || !(1..=2520).contains(&r.physical)
+            || !(1..=crate::settings::Rotation::MAX).contains(&r.physical)
             || !(1..=r.physical).contains(&r.mapped)
             || r.snap_tenths > 20
             || !(1..=100).contains(&s.filter.strength)
@@ -211,6 +212,7 @@ impl Bank {
             process: String::new(),
             app_id: None,
             settings: Settings {
+                precision: Some(Default::default()),
                 stabilization: crate::stabilization::Config::preset(
                     crate::stabilization::Preset::Balanced,
                     self.test_device,

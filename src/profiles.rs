@@ -55,6 +55,16 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    #[cfg(test)]
+    pub(crate) fn isolated() -> Self {
+        Self {
+            path: None,
+            data: Document::default(),
+            error: None,
+            blocked: BTreeMap::new(),
+        }
+    }
+
     pub fn load() -> Self {
         let absolute = |name| {
             env::var_os(name)
@@ -122,6 +132,17 @@ impl Profiles {
         self.path.as_deref()
     }
 
+    pub fn restore_device(&mut self, d: &crate::input::Controller) -> Bank {
+        let fresh = !self.data.devices.contains_key(&d.identity);
+        let mut bank = self.restore(&d.identity, &d.axes);
+        let rotation = &mut bank.settings_mut().rotation;
+        if fresh && d.info.kind == crate::devices::Kind::Wheel {
+            rotation.auto_range = true;
+        }
+        rotation.use_detected(d.info.rotation_range);
+        bank
+    }
+
     pub fn restore(&mut self, id: &str, axes: &[Axis]) -> Bank {
         let test_device = crate::stabilization::test_device(id);
         let saved = self.data.devices.get(id);
@@ -142,6 +163,7 @@ impl Profiles {
             settings.filter = old.config;
             settings.stabilization = crate::stabilization::Config::legacy();
         } else {
+            settings.precision = Some(Default::default());
             settings.stabilization = crate::stabilization::Config::preset(
                 crate::stabilization::Preset::Balanced,
                 test_device,
@@ -349,6 +371,48 @@ mod tests {
     }
 
     #[test]
+    fn automatic_range_roundtrips_and_legacy_angles_stay_manual() {
+        with_file(|path| {
+            let mut d = crate::ui_tests::gamepad_fixture();
+            d.info.kind = crate::devices::Kind::Wheel;
+            d.info.rotation_range = Some(1080);
+            let mut storage = Profiles::open(path.clone());
+            let mut bank = storage.restore_device(&d);
+            assert_eq!(bank.current().settings.rotation.mapped, 1080);
+            bank.settings_mut().rotation.mapped = 432;
+            storage.save(&d.identity, &bank);
+            d.info.rotation_range = None;
+            let stored = Profiles::open(path.clone())
+                .restore_device(&d)
+                .current()
+                .settings
+                .rotation;
+            assert!(stored.auto_range);
+            assert_eq!((stored.physical, stored.mapped), (1080, 432));
+            d.info.rotation_range = Some(720);
+            let updated = Profiles::open(path.clone())
+                .restore_device(&d)
+                .current()
+                .settings
+                .rotation;
+            assert_eq!((updated.physical, updated.mapped), (720, 432));
+
+            let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let rotation =
+                &mut doc["devices"][&d.identity]["profiles"]["entries"][0]["settings"]["rotation"];
+            rotation.as_object_mut().unwrap().remove("auto_range");
+            fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+            let old = Profiles::open(path)
+                .restore_device(&d)
+                .current()
+                .settings
+                .rotation;
+            assert!(!old.auto_range);
+            assert_eq!((old.physical, old.mapped), (1080, 432));
+        });
+    }
+
+    #[test]
     fn full_settings_and_active_game_survive_restart_per_interface() {
         use crate::mapping::{Calibration, Role};
         with_file(|path| {
@@ -406,10 +470,12 @@ mod tests {
             let settings = &mut data["profile"]["settings"];
             settings.as_object_mut().unwrap().remove("buttons");
             settings.as_object_mut().unwrap().remove("stabilization");
+            settings.as_object_mut().unwrap().remove("precision");
             fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
             bank.import(&path, &axes()).unwrap();
             assert!(bank.current().settings.buttons.is_empty());
             assert!(!bank.current().settings.stabilization.idle);
+            assert!(bank.current().settings.precision.is_none());
             assert_eq!(
                 bank.current().settings.stabilization.preset,
                 crate::stabilization::Preset::Off

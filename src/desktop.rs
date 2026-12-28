@@ -126,6 +126,23 @@ pub struct Desktop {
     error: Option<String>,
 }
 impl Desktop {
+    #[cfg(test)]
+    pub(crate) fn isolated() -> Self {
+        Self {
+            rx: mpsc::channel().1,
+            handle: None,
+            menu: Menu::default(),
+            online: false,
+            hidden: false,
+            focus: false,
+            quit: false,
+            options: Options::default(),
+            startup: None,
+            autostart: None,
+            error: None,
+        }
+    }
+
     pub fn new(options: Options, path: Option<&Path>, stop: Box<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
         let handle = Icon {

@@ -6,3 +6,6 @@ profiles.json*
 *.AppImage
 /.vscode/
 /.idea/
+
+/AGENTS.md
+/PROGRESS.md

@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub struct Rotation {
     pub physical: u16,
+    /// Absent in older profiles, whose explicit physical angle must win.
+    #[serde(default)]
+    pub auto_range: bool,
     pub snap_tenths: u8,
     pub auto_center: bool,
     pub mapped: u16,
@@ -20,6 +23,7 @@ impl Default for Rotation {
     fn default() -> Self {
         Self {
             physical: 900,
+            auto_range: false,
             snap_tenths: 0,
             auto_center: true,
             mapped: 900,
@@ -28,9 +32,24 @@ impl Default for Rotation {
 }
 
 impl Rotation {
+    pub const PRESETS: [u16; 8] = [90, 180, 270, 360, 540, 720, 900, 1080];
+    pub const MAX: u16 = 2520;
+
+    pub fn use_detected(&mut self, detected: Option<u16>) -> bool {
+        if self.auto_range
+            && let Some(degrees) = detected
+            && (1..=Self::MAX).contains(&degrees)
+            && degrees != self.physical
+        {
+            self.set_physical(degrees);
+            return true;
+        }
+        false
+    }
+
     pub fn set_physical(&mut self, degrees: u16) {
         let linked = self.physical == self.mapped;
-        self.physical = degrees.max(1);
+        self.physical = degrees.clamp(1, Self::MAX);
         if linked || self.mapped > self.physical {
             self.mapped = self.physical;
         }
@@ -107,21 +126,47 @@ impl Binding {
             axis.value
         };
         let input = self.calibration.normalize(role, filtered);
-        let input = if let Some(stage) = stage {
+        // The legacy gate saturates at the mapped limit. Keep the filtered
+        // physical estimate independent of that software stop for the dial.
+        let physical_input = if role == Role::Steering
+            && let Some(stage) = stage.filter(|p| !p.advanced)
+        {
+            if stage.snapped {
+                0.
+            } else {
+                rotation.adjust(input, axis.adaptive.offset)
+            }
+        } else if let Some(stage) = stage {
             stage.input
         } else if role == Role::Steering {
             rotation.centered(input, axis.adaptive.offset)
         } else {
             input
         };
+        let input = stage.map_or(physical_input, |p| p.input);
+        // The integer equivalent is for display only. Mapping uses the continuous stage.
+        let filtered = if stage.is_some_and(|p| p.advanced) {
+            let c = self.calibration;
+            let x = f64::from(if c.inverted { -input } else { input });
+            let center = f64::from(c.center);
+            let span = if x < 0. {
+                center - f64::from(c.min)
+            } else {
+                f64::from(c.max) - center
+            };
+            (center + x * span).round() as i32
+        } else {
+            filtered
+        };
         Some(Reading {
+            physical_input,
             raw: axis.value,
             filtered,
             raw_input: self.calibration.normalize(role, axis.value),
             input,
             output: axis.smoothed[role as usize].unwrap_or_else(|| {
                 Response {
-                    dead_zone: if stage.is_some() {
+                    dead_zone: if stage.is_some_and(|p| !p.advanced) {
                         0.
                     } else {
                         self.response.dead_zone
@@ -136,6 +181,7 @@ impl Binding {
 
 /// Shared signal path for live telemetry and virtual controller output.
 pub struct Reading {
+    pub physical_input: f32,
     pub raw: i32,
     pub filtered: i32,
     pub raw_input: f32,
@@ -147,6 +193,8 @@ pub struct Reading {
 // independent calibrations, each covering one side of its rest position.
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 pub struct Settings {
+    #[serde(default)]
+    pub precision: Option<crate::precision::Config>,
     #[serde(default)]
     pub pad: crate::pad::Config,
     /// Optional button source followed by throttle, brake and clutch.
@@ -333,5 +381,51 @@ mod tests {
         assert_eq!(rotation.scale(Role::Brake), 1.);
         rotation.set_physical(270);
         assert_eq!(rotation.mapped, 270);
+    }
+
+    #[test]
+    fn lock_to_lock_and_mapped_travel_preserve_asymmetric_calibration() {
+        let role = Role::Steering;
+        let mut x = axis(Code::ABS_X);
+        let mut s = Settings::new(std::slice::from_ref(&x));
+        let cal = Calibration {
+            min: 4,
+            center: 104,
+            max: 244,
+            inverted: false,
+        };
+        s.assign(role, &x, cal).unwrap();
+        for degrees in Rotation::PRESETS.into_iter().chain([436, 1440, 2520]) {
+            s.rotation.set_physical(degrees);
+            for mapped in [degrees, degrees / 2] {
+                s.rotation.mapped = mapped;
+                for (raw, fraction) in [(4, -1_f32), (54, -0.5), (104, 0.), (174, 0.5), (244, 1.)] {
+                    x.value = raw;
+                    let r = s.reading(role, std::slice::from_ref(&x)).unwrap();
+                    assert_eq!(r.physical_input, fraction);
+                    let expected =
+                        (fraction * f32::from(degrees) / f32::from(mapped)).clamp(-1., 1.);
+                    assert_eq!(r.output, expected);
+                    assert_eq!(s.bindings[&role].calibration, cal);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_dial_keeps_turning_beyond_virtual_lock() {
+        let mut x = axis(Code::ABS_X);
+        let mut s = Settings::new(std::slice::from_ref(&x));
+        s.rotation.mapped = 270;
+        s.stabilization =
+            crate::stabilization::Config::preset(crate::stabilization::Preset::Balanced, true);
+        let mut runtime = crate::stabilization::Runtime::default();
+        for raw in [64, 0, 128, 255, 128] {
+            x.value = raw;
+            assert!(runtime.steering(&mut x, &s, &mut None, 0));
+            let r = s.reading(Role::Steering, std::slice::from_ref(&x)).unwrap();
+            assert_eq!(r.physical_input, r.raw_input);
+            assert_eq!(r.output, if raw == 128 { 0. } else { r.raw_input.signum() });
+        }
     }
 }

@@ -260,6 +260,7 @@ pub(crate) struct SteeringFilter {
     code: Code,
     config: FilterConfig,
     reference: Reference,
+    precision: crate::precision::Filter,
     adaptive: Adaptive,
     history: Option<AntiJitter>,
     range: (i32, i32),
@@ -270,6 +271,7 @@ impl SteeringFilter {
         Self {
             code,
             reference,
+            precision: Default::default(),
             adaptive: Adaptive::default(),
             config,
             history: None,
@@ -278,6 +280,7 @@ impl SteeringFilter {
     }
 
     fn reset(&mut self) {
+        self.precision = Default::default();
         self.adaptive = Adaptive::default();
         self.history = None;
     }
@@ -315,6 +318,14 @@ impl SteeringFilter {
             .validate(crate::mapping::Role::Steering, axis)
             .is_ok()
         {
+            if let Some((s, _)) = &setup
+                && let Some(c) = s.precision
+            {
+                self.precision
+                    .apply(c, axis, self.reference.calibration, now);
+                return;
+            }
+            self.precision = Default::default();
             axis.adaptive = self.adaptive.update(now, axis.value, self.reference);
         }
         let limit = self.config.threshold(axis.min, axis.max);
@@ -377,6 +388,17 @@ pub fn list() -> io::Result<()> {
 }
 
 impl Monitor {
+    // Drop the receiving end: GUI tests cannot start a real worker or capture a device.
+    #[cfg(test)]
+    pub(crate) fn isolated() -> Self {
+        Self {
+            state: Default::default(),
+            commands: mpsc::channel().0,
+            records: Default::default(),
+            worker: None,
+        }
+    }
+
     pub fn refresh(&self) {
         let _ = self.commands.send(Command::Refresh);
     }
@@ -472,6 +494,7 @@ impl Monitor {
                 }
                 let start = Instant::now();
                 let mut counts = vec![(0, 0, false); handles.len()];
+                let mut batches = vec![crate::precision::Batch::default(); handles.len()];
                 let mut received = vec![Vec::new(); handles.len()];
                 // Read current kernel state, including axes that haven't moved since startup.
                 for i in (0..handles.len()).rev() {
@@ -482,6 +505,7 @@ impl Monitor {
                         smoothing.remove(&removed.identity);
                         counts.remove(i);
                         received.remove(i);
+                        batches.remove(i);
                         if let Some(filter) = filters.get_mut(&removed.identity) {
                             filter.reset();
                         }
@@ -556,11 +580,41 @@ impl Monitor {
                             }
                             let runtime = runtimes.entry(device.identity.clone()).or_default();
                             if let Some(filter) = filters.get_mut(&device.identity) {
-                                filter.run(
-                                    &mut device.axes,
-                                    Instant::now(),
-                                    Some((settings, runtime)),
-                                );
+                                let mut sampled = false;
+                                if settings.precision.is_some()
+                                    && let Some(axis) =
+                                        device.axes.iter_mut().find(|a| a.code == filter.code)
+                                {
+                                    for ev in &received[i] {
+                                        if ev.event_type() == evdev::EventType::ABSOLUTE
+                                            && ev.code() == filter.code.0
+                                        {
+                                            axis.value = ev.value();
+                                            filter.run(
+                                                std::slice::from_mut(axis),
+                                                Instant::now(),
+                                                Some((settings, runtime)),
+                                            );
+                                            batches[i].observe(axis);
+                                            sampled = true;
+                                        }
+                                    }
+                                }
+                                // A held evdev axis sends no events. Its kernel snapshot
+                                // can confirm a pending step without re-filtering a batch.
+                                if !sampled {
+                                    filter.run(
+                                        &mut device.axes,
+                                        Instant::now(),
+                                        Some((settings, runtime)),
+                                    );
+                                    if settings.precision.is_some()
+                                        && let Some(axis) =
+                                            device.axes.iter().find(|a| a.code == filter.code)
+                                    {
+                                        batches[i].observe(axis);
+                                    }
+                                }
                             }
                             runtime.pedals(&mut device.axes, settings);
                         }
@@ -568,6 +622,13 @@ impl Monitor {
                 }
                 let interval = if handles.is_empty() {
                     Duration::from_secs(2)
+                } else if current.devices.iter().any(|d| {
+                    !d.info.kind.pad()
+                        && profiles
+                            .get(&d.identity)
+                            .is_some_and(|s| s.precision.is_some() && s.steering().is_some())
+                }) {
+                    Duration::from_millis(4)
                 } else {
                     Duration::from_millis(16)
                 };
@@ -616,11 +677,12 @@ impl Monitor {
                     {
                         let mut records = history.lock().unwrap();
                         records.retain(|id, _| current.devices.iter().any(|d| &d.identity == id));
-                        for ((d, (events, changes, failed)), input) in current
+                        for (index, ((d, (events, changes, failed)), input)) in current
                             .devices
                             .iter()
                             .zip(counts.iter().copied())
                             .zip(&received)
+                            .enumerate()
                         {
                             if let Some(settings) = profiles.get(&d.identity) {
                                 if d.info.kind.pad() {
@@ -644,6 +706,12 @@ impl Monitor {
                                         changes,
                                         report.map(|v| (sent.len(), v)),
                                         latency,
+                                    );
+                                    record.signal.push(
+                                        settings.precision,
+                                        batches[index],
+                                        report,
+                                        failed,
                                     );
                                     record.read_error = failed;
                                 } else {

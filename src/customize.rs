@@ -31,7 +31,7 @@ pub struct Appearance {
     pub logo: String,
     pub logo_size: u8,
     pub pad: usize,
-    pub photos: bool,
+    pub pad_model: usize,
     pub pad_size: u16,
     pub labels: bool,
     pub values: bool,
@@ -56,13 +56,13 @@ impl Default for Appearance {
             corners: 14,
             wheel: 0,
             thickness: 14,
-            size: 176,
+            size: 204,
             marker: true,
             angle: true,
             logo: String::new(),
             logo_size: 55,
             pad: 0,
-            photos: true,
+            pad_model: 0,
             pad_size: 580,
             labels: true,
             values: true,
@@ -97,7 +97,7 @@ pub const ORIGINAL: [u32; 22] = [
     0x82adff, 0x49e2be, 0x2d3b4e, 0x92a4ba, 0x49e2be, 0x344357, 0x91a3bc, 0x142034, 0x49e2be,
     0xa2b4cb, 0xffc373, 0x1c2636, 0x171717,
 ];
-fn palette(i: usize) -> [u32; 22] {
+pub(crate) fn palette(i: usize) -> [u32; 22] {
     let mut c = ORIGINAL;
     let (bg, panel, surface, accent, button) = match i {
         1 => (0x030711, 0x080f20, 0x101b31, 0x729cff, 0x243758),
@@ -134,6 +134,7 @@ impl Appearance {
         order == [0, 1, 2, 3]
             && self.preset < 8
             && self.pad < 3
+            && self.pad_model <= 6
             && self.wheel < 6
             && (75..=150).contains(&self.scale)
             && (4..=30).contains(&self.thickness)
@@ -237,7 +238,6 @@ impl Editor {
         selected: Option<&crate::input::Controller>,
         angle: Option<f32>,
     ) {
-        ui.heading(tr("Personalizacja", "Customization"));
         ui.horizontal_wrapped(|ui| {
             for (i, label) in PRESETS.iter().enumerate() {
                 if ui.selectable_label(a.preset == i, *label).clicked() {
@@ -363,35 +363,36 @@ impl Editor {
             });
         });
         ui.collapsing(tr("Pad", "Gamepad"), |ui| {
-            ui.checkbox(
-                &mut a.photos,
-                tr(
-                    "Zdjęcie z podświetleniem przycisków",
-                    "Photo with live controls",
-                ),
-            );
-            ui.small(tr(
-    "Zdjęcia zachowują oryginalne kolory. Poniżej wybierzesz styl wektorowy.",
-    "Photos keep their original colors. Pick a style below to switch to vector graphics.",
-));
+            let models = [
+                tr("Automatycznie", "Automatic"),
+                "DualShock 4",
+                "DualSense",
+                "Xbox 360",
+                "Xbox One",
+                "Xbox Series X/S",
+                tr("Uniwersalny", "Generic"),
+            ];
+            egui::ComboBox::from_id_salt("pad_model")
+                .selected_text(models[a.pad_model])
+                .width(185.)
+                .show_ui(ui, |ui| {
+                    for (i, label) in models.into_iter().enumerate() {
+                        ui.selectable_value(&mut a.pad_model, i, label);
+                    }
+                });
+            ui.weak(tr(
+                "Wybór zmienia wyłącznie rysunek pada.",
+                "This choice only changes the gamepad drawing.",
+            ));
             ui.horizontal_wrapped(|ui| {
                 for (i, l) in PADS.iter().enumerate() {
-                    if ui.selectable_label(!a.photos && a.pad == i, *l).clicked() {
-                        a.photos = false;
-                        a.pad = i;
-                    }
+                    ui.selectable_value(&mut a.pad, i, *l);
                 }
             });
             ui.add(egui::Slider::new(&mut a.pad_size, 260..=900).text(tr("Rozmiar", "Size")));
             ui.checkbox(&mut a.labels, tr("Oznaczenia", "Labels"));
             ui.checkbox(&mut a.values, tr("Wartości liczbowe", "Numeric values"));
             if let Some(d) = selected.filter(|d| d.info.kind.pad()) {
-                if a.photos && crate::pad_layout::find(&d.info.model).is_none() {
-                    ui.label(tr(
-                        "Brak zdjęcia modelu. Pokazano styl wektorowy.",
-                        "No matching photo. Showing the vector style.",
-                    ));
-                }
                 crate::pad::panel(ui, d, a, 0);
             } else {
                 ui.small(tr(

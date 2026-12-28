@@ -78,7 +78,7 @@ pub fn compare(path: &str, profiles: &mut crate::profiles::Profiles) -> Result<(
             .to_owned()
         })?;
     d.sample(&device).map_err(|e| e.to_string())?;
-    let bank = profiles.restore(&d.identity, &d.axes);
+    let bank = profiles.restore_device(d);
     if let Some(error) = profiles.error(&d.identity) {
         return Err(error.to_owned());
     }
@@ -89,6 +89,9 @@ pub fn compare(path: &str, profiles: &mut crate::profiles::Profiles) -> Result<(
     );
     let code = s.steering().ok_or(missing)?.0;
     let mut active = Preview::new(s.clone()).ok_or(missing)?;
+    if let Some(c) = &mut s.precision {
+        *c = Default::default();
+    }
     s.stabilization = Config::preset(Preset::Balanced, crate::stabilization::test_device(&d.ids));
     let mut balanced = Preview::new(s).ok_or(missing)?;
     println!(

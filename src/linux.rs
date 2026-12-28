@@ -12,8 +12,11 @@ mod exclusive;
 mod games;
 mod input;
 mod mapping;
+mod navigation;
+use navigation::Page;
 mod output;
 mod output_ui;
+mod precision;
 mod profile;
 mod profile_ui;
 mod profiles;
@@ -36,34 +39,16 @@ mod devices;
 mod idle;
 mod instance;
 mod pad;
-mod pad_layout;
-mod pad_photo;
 mod smoothing;
 
 const TITLE: &str = "ApexInput";
-
-#[derive(Debug, Clone, Copy, PartialEq, Hash)]
-enum Page {
-    Customize,
-    Details,
-    Gamepad,
-    Dashboard,
-    Diagnostics,
-    Stabilization,
-    Calibration,
-    Tuning,
-    Output,
-    Profiles,
-    Preferences,
-    About,
-}
 
 struct App {
     listener: Option<instance::Listener>,
     prefs: customize::Preferences,
     editor: customize::Editor,
     browser: devices::Browser,
-    labs: HashMap<String, pad::Lab>,
+    pad_view: pad::Lab,
     monitor: Monitor,
     desktop: desktop::Desktop,
     scanner: games::Scanner,
@@ -76,11 +61,41 @@ struct App {
     panel: profile_ui::Panel,
     profiles: profiles::Profiles,
     page: Page,
+    transition: Option<std::time::Instant>,
     role: Role,
     wizard: Wizard,
 }
 
 impl App {
+    fn new(
+        listener: Option<instance::Listener>,
+        profiles: profiles::Profiles,
+        desktop: desktop::Desktop,
+        monitor: Monitor,
+    ) -> Self {
+        Self {
+            listener,
+            prefs: profiles.preferences(),
+            editor: Default::default(),
+            pad_view: Default::default(),
+            browser: Default::default(),
+            desktop,
+            scanner: games::Scanner::new(),
+            switches: Default::default(),
+            diagnostics: Default::default(),
+            monitor,
+            selected: String::new(),
+            exclusive: false,
+            sessions: HashMap::new(),
+            profiles,
+            dirty: HashSet::new(),
+            panel: Default::default(),
+            page: Page::Dashboard,
+            transition: None,
+            role: Role::Steering,
+            wizard: Wizard::Choose,
+        }
+    }
     fn action(&mut self, action: desktop::Action) {
         use desktop::Action::*;
         match action {
@@ -129,7 +144,12 @@ impl App {
         while let Ok(a) = self.desktop.rx.try_recv() {
             self.action(a)
         }
-        let state = self.monitor.state.lock().unwrap().clone();
+        let state = self
+            .monitor
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         self.register_devices(&state);
         self.browser.notify(&state);
         if self.selected.is_empty() && state.devices.iter().any(|d| d.identity == self.prefs.last) {
@@ -155,17 +175,26 @@ impl App {
         }
         for d in &state.devices {
             let id = &d.identity;
-            let bank = self.sessions.get_mut(id).unwrap();
+            let Some(bank) = self.sessions.get_mut(id) else {
+                continue;
+            };
             let switch = self.switches.entry(id.clone()).or_default();
-            if d.info.kind.pad() {
-                self.labs
-                    .entry(id.clone())
-                    .or_default()
-                    .observe(d.pad, bank.current().settings.pad);
-            }
             if state.group_moving(id, &bank.current().settings) {
                 switch.interrupt();
                 continue;
+            }
+            // Reconnection or a driver-side range change must not rescale
+            // an active turn. Resolve it once both mappings are neutral.
+            let settings = &bank.current().settings;
+            let mut rotation = settings.rotation;
+            if rotation.use_detected(d.info.rotation_range) && games::neutral(d, settings) {
+                let mut next = settings.clone();
+                next.rotation = rotation;
+                if games::target_neutral(d, &next) {
+                    bank.settings_mut().rotation = rotation;
+                    self.monitor.configure(id, &next);
+                    self.dirty.insert(id.clone());
+                }
             }
             if (!enabled || self.scanner.list.is_some() || switch.manual.is_some())
                 && switch.tick(bank, d, self.scanner.list.as_deref().unwrap_or_default())
@@ -205,7 +234,7 @@ impl App {
     fn register_devices(&mut self, state: &State) {
         for d in &state.devices {
             self.sessions.entry(d.identity.clone()).or_insert_with(|| {
-                let bank = self.profiles.restore(&d.identity, &d.axes);
+                let bank = self.profiles.restore_device(d);
                 self.monitor
                     .configure(&d.identity, &bank.current().settings);
                 bank
@@ -221,7 +250,9 @@ impl App {
             self.profiles.save_preferences(&self.prefs);
         }
         for id in self.dirty.drain() {
-            let mut bank = self.sessions[&id].clone();
+            let Some(mut bank) = self.sessions.get(&id).cloned() else {
+                continue;
+            };
             if let Some(i) = self
                 .switches
                 .get(&id)
@@ -240,127 +271,220 @@ impl App {
             if self.page == Page::Profiles {
                 self.panel = Default::default();
             }
+            self.pad_view = Default::default();
+            let appearance = &self.prefs.appearance;
+            self.transition =
+                (appearance.animations && appearance.fade).then(std::time::Instant::now);
             self.page = page;
             self.role = role;
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, state: &State) {
-        ui.add_space(6.);
-        ui.label(
-            RichText::new("ApexInput")
-                .strong()
-                .size(22.)
-                .color(accent()),
-        );
-        ui.label("by Szokusio1337");
-        ui.colored_label(
-            muted(),
-            localized!("Wersja {}", "Version {}", env!("CARGO_PKG_VERSION")),
-        );
-        ui.add_space(8.);
-        if ui
-            .add(egui::Button::new(
-                RichText::new(tr("STOP awaryjny", "Emergency Stop"))
-                    .strong()
-                    .color(warning()),
-            ))
-            .clicked()
-        {
-            self.action(desktop::Action::Emergency);
-        }
-        output_ui::status(ui, &state.output, &self.monitor);
-        ui.add_space(8.);
-        for (page, label) in [
-            (Page::Details, tr("Szczegóły urządzenia", "Device details")),
-            (Page::Gamepad, tr("Test pada", "Gamepad lab")),
-            (Page::Customize, tr("Personalizacja", "Customization")),
-            (Page::Dashboard, tr("Pulpit", "Dashboard")),
-            (Page::Calibration, tr("Kalibracja", "Calibration")),
-            (Page::Tuning, tr("Reakcja osi", "Axis settings")),
-            (Page::Output, tr("Wirtualna kierownica", "Virtual wheel")),
-            (
-                Page::Stabilization,
-                tr("Stabilizacja wejścia", "Input Stabilization"),
-            ),
-            (Page::Diagnostics, tr("Diagnostyka", "Diagnostics")),
-            (Page::Profiles, tr("Profile", "Profiles")),
-            (Page::Preferences, tr("Ustawienia", "Settings")),
-            (Page::About, tr("O programie", "About")),
-        ] {
-            let is_pad = state
-                .devices
-                .iter()
-                .any(|d| d.identity == self.selected && d.info.kind.pad());
-            if (page == Page::Gamepad && !is_pad)
-                || (is_pad
-                    && matches!(
-                        page,
-                        Page::Output | Page::Tuning | Page::Stabilization | Page::Calibration
-                    ))
-            {
-                continue;
-            }
-            let item = egui::Button::new(RichText::new(label).strong())
-                .selected(self.page == page)
-                .corner_radius(8);
-            if ui.add_sized([ui.available_width(), 35.], item).clicked() {
-                self.navigate(page, self.role);
-            }
-        }
-        if self.desktop.online {
-            if ui.button(tr("Ukryj w zasobniku", "Hide in tray")).clicked() {
-                self.desktop.hidden = true;
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        } else {
-            ui.colored_label(muted(), tr("Zasobnik niedostępny", "Tray unavailable"));
-        }
-        ui.add_space(16.);
-        ui.horizontal(|ui| {
-            ui.strong(tr("Urządzenia", "Devices"));
-            if ui.small_button(tr("Odśwież", "Refresh")).clicked() {
+    fn devices(&mut self, ui: &mut Ui, state: &State) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(tr("Podłączone urządzenia", "Connected devices"));
+            if ui.button(tr("Odśwież", "Refresh")).clicked() {
                 self.monitor.refresh();
             }
         });
-        ui.separator();
-        self.browser.messages(ui);
+        if let Some(selected) = state.devices.iter().find(|d| d.identity == self.selected) {
+            devices::details(ui, selected, &mut self.prefs);
+        }
+        for error in &state.errors {
+            ui.colored_label(warning(), error.to_string());
+        }
+        if state.devices.is_empty() {
+            ui.label(tr(
+                "Podłącz kontroler, aby wyświetlić jego interfejsy.",
+                "Connect a controller to see its interfaces.",
+            ));
+        }
         if let Some(id) = self
             .browser
             .show(ui, state, &self.sessions, &self.prefs, &self.selected)
-            && id != self.selected
         {
-            self.selected = id;
-            self.exclusive = false;
-            self.panel = Default::default();
-            self.wizard = Wizard::Choose;
-            self.page = Page::Dashboard;
+            if id != self.selected {
+                self.selected = id;
+                self.exclusive = false;
+                self.panel = Default::default();
+                self.wizard = Wizard::Choose;
+                self.role = Role::Steering;
+            }
+            self.navigate(Page::Dashboard, self.role);
         }
-        if !state.errors.is_empty() {
-            ui.collapsing(tr("Diagnostyka dostępu", "Access diagnostics"), |ui| {
-                for error in &state.errors {
-                    ui.colored_label(warning(), error.to_string());
+    }
+
+    fn header(&mut self, ui: &mut Ui, state: &State, selected: Option<&Controller>) {
+        ui.horizontal(|ui| {
+            let narrow = ui.available_width() < 640.;
+            ui.heading(self.page.label());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let stop = tr("STOP awaryjny", "Emergency Stop");
+                let active = matches!(state.output, output::Status::Active { .. });
+                let ink = if active {
+                    ui.visuals().error_fg_color
+                } else {
+                    warning()
+                };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(if narrow { "STOP" } else { stop })
+                                .color(ink)
+                                .strong(),
+                        )
+                        .fill(panel().lerp_to_gamma(ink, 0.12)),
+                    )
+                    .on_hover_text(stop)
+                    .clicked()
+                {
+                    self.action(desktop::Action::Emergency);
+                }
+                let (color, label) = match &state.output {
+                    output::Status::Off => (muted(), tr("Wyjście wyłączone", "Output off")),
+                    output::Status::Active { .. } => {
+                        (accent(), tr("Wyjście aktywne", "Output active"))
+                    }
+                    output::Status::Failed(_) => (warning(), tr("Błąd wyjścia", "Output error")),
+                };
+                if !narrow || ui.available_width() >= 95. {
+                    ui.menu_button(
+                        RichText::new(if narrow {
+                            match &state.output {
+                                output::Status::Active { .. } => "uinput ON",
+                                output::Status::Off => "uinput OFF",
+                                _ => "uinput !",
+                            }
+                        } else {
+                            label
+                        })
+                        .color(color),
+                        |ui| {
+                            ui.set_max_width(320.);
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                output_ui::status(ui, &state.output, &self.monitor)
+                            });
+                        },
+                    );
+                }
+                if ui.available_width() > 120.
+                    && !matches!(self.page, Page::Details | Page::Dashboard)
+                {
+                    let text = selected
+                        .map(|d| devices::title(d, &self.prefs))
+                        .unwrap_or(tr("Wybierz urządzenie", "Select device"));
+                    let width = ui.available_width().min(330.);
+                    if ui
+                        .add_sized(
+                            [width, 28.],
+                            egui::Button::new(text).truncate().frame(false),
+                        )
+                        .on_hover_text(tr("Zmień urządzenie", "Change device"))
+                        .clicked()
+                    {
+                        self.navigate(Page::Details, self.role);
+                    }
                 }
             });
+        });
+    }
+
+    fn overview(
+        &mut self,
+        ui: &mut Ui,
+        d: &Controller,
+        state: &State,
+        linked: &output_ui::Preview,
+    ) {
+        let Some(bank) = self.sessions.get(&d.identity) else {
+            return;
+        };
+        let profile = bank.current();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(devices::title(d, &self.prefs))
+                    .size(23.)
+                    .strong(),
+            );
+            theme::badge(ui, tr("Połączono", "Connected"), accent());
+            if let Some(battery) = d.info.battery {
+                ui.label(format!("{battery}%"));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(muted(), format!("{}  ·  {}", d.ids, d.path));
+            ui.label(localized!("Profil · {}", "Profile · {}", profile.name));
+            if !profile.game.is_empty() {
+                ui.colored_label(muted(), &profile.game);
+            }
+        });
+        if !d.info.kind.pad() {
+            let automatic = self.desktop.options.auto_exclusive.contains(&d.identity);
+            let mut calibrate = false;
+            ui.horizontal_wrapped(|ui| {
+                match &state.output {
+                    output::Status::Active {
+                        id,
+                        source,
+                        captured,
+                        ..
+                    } => {
+                        if ui.button(tr("Wyłącz wyjście", "Stop output")).clicked() {
+                            self.monitor.disable();
+                        }
+                        if *id != d.identity {
+                            ui.colored_label(warning(), source);
+                        } else if !captured.is_empty() {
+                            ui.colored_label(warning(), tr("Tryb wyłączny", "Exclusive mode"));
+                        }
+                    }
+                    _ => linked.start(
+                        ui,
+                        d,
+                        &profile.settings,
+                        &self.monitor,
+                        self.exclusive,
+                        automatic,
+                    ),
+                }
+                calibrate = ui.button(tr("Kalibruj", "Calibrate")).clicked();
+                if let Some(rate) =
+                    self.monitor.records.try_lock().ok().and_then(|records| {
+                        records.get(&d.identity).and_then(|r| r.steering_rate())
+                    })
+                {
+                    ui.colored_label(
+                        muted(),
+                        localized!("Skręt · {:.1} zmian/s", "Steering · {:.1} changes/s", rate),
+                    );
+                }
+            });
+            if calibrate {
+                self.navigate(Page::Calibration, self.role);
+            }
         }
+        ui.add_space(5.);
     }
 
     fn content(&mut self, ui: &mut Ui, d: &Controller, state: &State) {
         let status = &state.output;
+        if !self.sessions.contains_key(&d.identity) {
+            return;
+        }
         let linked = output_ui::preview(d, state, &self.sessions);
-        ui.heading(devices::title(d, &self.prefs));
-        let current = self.sessions[&d.identity].current();
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                accent(),
-                localized!("Profil   {}", "Profile   {}", current.name),
-            );
-            if !current.game.is_empty() {
-                ui.colored_label(muted(), &current.game);
-            }
-        });
-        ui.colored_label(muted(), format!("VID:PID  {}     /     {}", d.ids, d.path));
-        ui.add_space(8.);
+        if self.page == Page::Dashboard {
+            self.overview(ui, d, state, &linked);
+        } else if self.page != Page::Diagnostics
+            && let Some(bank) = self.sessions.get(&d.identity)
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    muted(),
+                    localized!("Profil · {}", "Profile · {}", bank.current().name),
+                );
+                ui.colored_label(muted(), format!("{}  ·  {}", d.ids, d.path));
+            });
+        }
         if matches!(self.page, Page::Tuning | Page::Calibration) {
             ui.horizontal_wrapped(|ui| {
                 for role in Role::ALL {
@@ -374,26 +498,55 @@ impl App {
             });
             ui.add_space(6.);
         }
-        let bank = self
-            .sessions
-            .get_mut(&d.identity)
-            .expect("registered device");
+        let Some(bank) = self.sessions.get_mut(&d.identity) else {
+            return;
+        };
 
         let mut calibration = None;
         let before = (bank.index(), bank.entries().len());
         let changed = match self.page {
             Page::Customize => return,
-            Page::Details => {
-                devices::details(ui, d, &mut self.prefs);
-                false
+            Page::Details => return,
+            Page::Mapping => output_ui::mapping(ui, d, bank.settings_mut()),
+            Page::Gamepad if d.info.kind.pad() => {
+                let previous = bank.current().settings.pad;
+                if let Ok(records) = self.monitor.records.try_lock()
+                    && let Some(r) = records.get(&d.identity)
+                {
+                    self.pad_view.clone_from(&r.pad);
+                }
+                let mut clear = false;
+                theme::card(ui, |ui| {
+                    pad::notice(ui);
+                    clear = self.pad_view.show(
+                        ui,
+                        d,
+                        &mut bank.settings_mut().pad,
+                        &self.prefs.appearance,
+                    );
+                });
+                if clear {
+                    self.pad_view = Default::default();
+                    if let Ok(mut records) = self.monitor.records.lock()
+                        && let Some(r) = records.get_mut(&d.identity)
+                    {
+                        r.pad = Default::default();
+                    }
+                }
+                bank.current().settings.pad != previous
             }
-            Page::Gamepad if d.info.kind.pad() => self
-                .labs
-                .entry(d.identity.clone())
-                .or_default()
-                .show(ui, d, &mut bank.settings_mut().pad, &self.prefs.appearance),
             Page::Gamepad => false,
-            Page::Stabilization => stabilization::show(ui, d, bank.settings_mut()),
+            Page::Stabilization => {
+                let settings = bank.settings_mut();
+                let previous = settings.clone();
+                if settings.steering().is_some() {
+                    precision::editor(ui, settings, &d.identity, &self.monitor);
+                }
+                theme::card(ui, |ui| {
+                    stabilization::show(ui, d, settings);
+                });
+                previous != *settings
+            }
             Page::Diagnostics => {
                 self.diagnostics
                     .show(ui, d, bank.settings_mut(), status, &self.monitor)
@@ -404,32 +557,36 @@ impl App {
             }
             Page::Output => {
                 let mut automatic = self.desktop.options.auto_exclusive.contains(&d.identity);
-                if ui
-                    .add_enabled(
-                        d.can_grab || automatic,
-                        egui::Checkbox::new(
-                            &mut automatic,
-                            tr("Automatyczny tryb wyłączny", "Auto Exclusive Mode"),
-                        ),
-                    )
-                    .changed()
-                {
-                    if automatic {
-                        self.desktop
-                            .options
-                            .auto_exclusive
-                            .insert(d.identity.clone());
-                    } else {
-                        self.desktop.options.auto_exclusive.remove(&d.identity);
+                let mut changed = false;
+                theme::card(ui, |ui| {
+                    ui.heading(tr("Źródła i dostęp", "Sources and access"));
+                    if ui
+                        .add_enabled(
+                            d.can_grab || automatic,
+                            egui::Checkbox::new(
+                                &mut automatic,
+                                tr("Automatyczny tryb wyłączny", "Auto Exclusive Mode"),
+                            ),
+                        )
+                        .changed()
+                    {
+                        if automatic {
+                            self.desktop
+                                .options
+                                .auto_exclusive
+                                .insert(d.identity.clone());
+                        } else {
+                            self.desktop.options.auto_exclusive.remove(&d.identity);
+                        }
+                        self.exclusive = false;
+                        self.profiles.save_options(self.desktop.options.clone());
                     }
-                    self.exclusive = false;
-                    self.profiles.save_options(self.desktop.options.clone());
-                }
-                ui.label(tr("Dla tego źródła od następnego startu wyjścia, również z zasobnika i po zalogowaniu. EVIOCGRAB ogranicza tylko zdarzenia wejściowe. Steam Input, SDL i Proton mogą korzystać z innych ścieżek, w tym hidraw.","Applies to this source at the next output start, including tray and login. EVIOCGRAB only restricts input events. Steam Input, SDL and Proton may use other paths including hidraw."));
-                if automatic {
-                    ui.colored_label(warning(),tr("Przechwycenie obejmuje także rozpoznane interfejsy kierownicy USB. Wyjście przekazuje tylko wybrane źródło.","Capture also covers recognized USB wheel interfaces. Only the selected source is forwarded."));
-                }
-                let changed = output_ui::links(ui, d, bank.settings_mut(), state);
+                    ui.label(tr("Dla tego źródła od następnego startu wyjścia, również z zasobnika i po zalogowaniu. EVIOCGRAB ogranicza tylko zdarzenia wejściowe. Steam Input, SDL i Proton mogą korzystać z innych ścieżek, w tym hidraw.","Applies to this source at the next output start, including tray and login. EVIOCGRAB only restricts input events. Steam Input, SDL and Proton may use other paths including hidraw."));
+                    if automatic {
+                        ui.colored_label(warning(),tr("Przechwycenie obejmuje także rozpoznane interfejsy kierownicy USB. Wyjście przekazuje tylko wybrane źródło.","Capture also covers recognized USB wheel interfaces. Only the selected source is forwarded."));
+                    }
+                    changed = output_ui::links(ui, d, bank.settings_mut(), state);
+                });
                 output_ui::show(
                     ui,
                     d,
@@ -438,7 +595,8 @@ impl App {
                     &self.monitor,
                     (&mut self.exclusive, automatic),
                     linked,
-                ) || changed
+                );
+                changed
             }
             Page::Profiles => {
                 let previous = bank.clone();
@@ -461,12 +619,13 @@ impl App {
                 }
             }
             Page::Dashboard => {
-                calibration = dashboard::show(
+                calibration = dashboard::show_linked(
                     ui,
                     d,
                     &bank.current().settings,
                     &self.prefs.appearance,
                     self.editor.texture.as_ref(),
+                    &linked.axes,
                 );
                 false
             }
@@ -475,8 +634,10 @@ impl App {
                 let previous = settings.clone();
                 if self.page == Page::Calibration {
                     self.wizard.show(ui, &d.axes, self.role, settings);
-                } else if tuning::show(ui, &d.axes, self.role, settings) {
-                    calibration = Some(self.role);
+                } else {
+                    if tuning::show(ui, &d.axes, self.role, settings, d.info.rotation_range) {
+                        calibration = Some(self.role);
+                    }
                 }
                 previous != *settings
             }
@@ -509,7 +670,12 @@ impl Drop for App {
 
 impl App {
     fn render(&mut self, ui: &mut Ui) {
-        let state = self.monitor.state.lock().unwrap().clone();
+        let state = self
+            .monitor
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         self.register_devices(&state);
         self.browser.notify(&state);
         if self.selected.is_empty() && state.devices.iter().any(|d| d.identity == self.prefs.last) {
@@ -520,88 +686,189 @@ impl App {
         {
             self.selected.clone_from(&d.identity);
         }
+        let selected = state.devices.iter().find(|d| d.identity == self.selected);
+        let pad = selected.map(|d| d.info.kind.pad());
+        if selected.is_none() {
+            self.diagnostics = Default::default();
+            self.exclusive = false;
+        }
+        if !self.page.available(pad) {
+            self.navigate(Page::Dashboard, Role::Steering);
+        }
+        let narrow = ui.available_width() < 760.;
+        let compact = self.prefs.appearance.compact;
+        let margin = if narrow || compact { 10 } else { 20 };
         egui::Panel::left("sidebar")
-            .exact_size(232.)
-            .frame(egui::Frame::new().fill(panel()).inner_margin(16))
+            .exact_size(if narrow { 58. } else { 216. })
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(panel())
+                    .inner_margin(if narrow { 7 } else { 10 }),
+            )
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.sidebar(ui, &state));
+                egui::ScrollArea::vertical()
+                    .id_salt("navigation")
+                    .show(ui, |ui| {
+                        if let Some(page) = navigation::menu(ui, self.page, pad, compact) {
+                            self.navigate(page, self.role);
+                        }
+                        ui.add_space(10.);
+                        if self.desktop.online {
+                            let label = tr("Ukryj w zasobniku", "Hide in tray");
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 28.],
+                                    egui::Button::new(if narrow { "↓" } else { label })
+                                        .frame(false),
+                                )
+                                .on_hover_text(label)
+                                .clicked()
+                            {
+                                self.desktop.hidden = true;
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        } else if !narrow {
+                            ui.weak(tr("Zasobnik niedostępny", "Tray unavailable"));
+                        }
+                    });
             });
+        egui::Panel::top("status")
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(egui::Margin::symmetric(margin, 9)),
+            )
+            .show(ui, |ui| self.header(ui, &state, selected));
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(ui.visuals().panel_fill)
-                    .inner_margin(20),
+                    .inner_margin(margin),
             )
             .show(ui, |ui| {
+                // Keep controls and captions together on large desktop monitors.
+                let limit = if matches!(self.page, Page::Dashboard | Page::Diagnostics) {
+                    1300.
+                } else {
+                    960.
+                };
                 let id = (
-                    &self.selected,
+                    egui::IdSalt::new(&self.selected),
                     self.page,
                     self.role,
                     std::mem::discriminant(&self.wizard),
                 );
-                egui::ScrollArea::vertical().id_salt(id).show(ui, |ui| {
-                    if let Some(error) = self.profiles.error(&self.selected) {
-                        ui.colored_label(
-                            warning(),
-                            localized!(
-                                "Problem z profilem. Zmiany mogą nie zostać zapisane. {error}",
-                                "Profile error. Changes may not be saved. {error}"
-                            ),
-                        );
+                let inset = ((ui.available_width() - limit) * 0.5).max(0.);
+                let area = ui
+                    .available_rect_before_wrap()
+                    .shrink2(egui::vec2(inset, 0.));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                    if let Some(start) = self.transition {
+                        let amount = start.elapsed().as_secs_f32() / 0.12;
+                        if amount < 1. {
+                            ui.multiply_opacity(0.75 + 0.25 * amount);
+                            ui.ctx().request_repaint();
+                        } else {
+                            self.transition = None;
+                        }
                     }
-                    let selected = state.devices.iter().find(|d| d.identity == self.selected);
-                    if self.page == Page::Customize {
-                        let angle = selected.and_then(|d| {
-                            let s = &self.sessions[&d.identity].current().settings;
-                            s.reading(Role::Steering, &d.axes)
-                                .map(|r| r.input * f32::from(s.rotation.physical) * 0.5)
-                        });
-                        self.editor
-                            .show(ui, &mut self.prefs.appearance, selected, angle);
-                        theme::apply(ui.ctx(), &self.prefs.appearance);
-                    } else if self.page == Page::Preferences {
-                        profile_ui::preferences(ui, &mut self.profiles);
-                        let old = self.desktop.options.clone();
-                        self.desktop.settings(
-                            ui,
-                            if selected.is_some_and(|d| !d.info.kind.pad()) {
-                                &self.selected
-                            } else {
-                                ""
-                            },
-                        );
-                        if old != self.desktop.options {
-                            self.profiles.save_options(self.desktop.options.clone());
-                        }
-                        if let Some(e) = &self.scanner.error {
-                            ui.colored_label(warning(), e);
-                        }
-                    } else if self.page == Page::About {
-                        profile_ui::about(ui);
-                    } else if let Some(d) =
-                        state.devices.iter().find(|d| d.identity == self.selected)
-                    {
-                        self.content(ui, d, &state);
-                    } else {
-                        self.wizard = Wizard::Choose;
-                        if self.page == Page::Diagnostics && !self.selected.is_empty() {
+                    egui::ScrollArea::vertical().id_salt(id).show(ui, |ui| {
+                        if let Some(error) = self.profiles.error(&self.selected) {
                             ui.colored_label(
-                                egui::Color32::LIGHT_RED,
-                                tr(
-                                    "● Błąd wejścia · odłączono kontroler",
-                                    "● Input Error · controller disconnected",
+                                warning(),
+                                localized!(
+                                    "Problem z profilem. Zmiany mogą nie zostać zapisane. {error}",
+                                    "Profile error. Changes may not be saved. {error}"
                                 ),
                             );
                         }
-                        ui.heading(tr("Oczekiwanie na kontroler", "Waiting for controller"));
-                        ui.label(tr(
-                            "Podłącz kontroler lub wybierz go z listy.",
-                            "Connect a controller or select one from the list.",
-                        ));
-                        for error in &state.errors {
-                            ui.colored_label(warning(), error.to_string());
+                        self.browser.messages(ui);
+                        if matches!(state.output, output::Status::Failed(_)) {
+                            output_ui::status(ui, &state.output, &self.monitor);
                         }
-                    }
+                        if !state.errors.is_empty()
+                            && selected.is_some()
+                            && self.page != Page::Details
+                        {
+                            ui.collapsing(
+                                RichText::new(tr("Diagnostyka dostępu", "Access diagnostics"))
+                                    .color(warning()),
+                                |ui| {
+                                    for e in &state.errors {
+                                        ui.colored_label(warning(), e.to_string());
+                                    }
+                                },
+                            );
+                        }
+                        if self.page == Page::Details {
+                            self.devices(ui, &state);
+                        } else if self.page == Page::Customize {
+                            let angle = selected.filter(|d| !d.info.kind.pad()).and_then(|d| {
+                                let s = &self.sessions[&d.identity].current().settings;
+                                s.reading(Role::Steering, &d.axes).map(|r| {
+                                    r.physical_input * f32::from(s.rotation.physical) * 0.5
+                                })
+                            });
+                            let previous = self.prefs.appearance.clone();
+                            self.editor
+                                .show(ui, &mut self.prefs.appearance, selected, angle);
+                            if previous != self.prefs.appearance {
+                                theme::apply(ui.ctx(), &self.prefs.appearance);
+                            }
+                        } else if self.page == Page::Preferences {
+                            profile_ui::preferences(ui, &mut self.profiles);
+                            let old = self.desktop.options.clone();
+                            theme::card(ui, |ui| {
+                                ui.heading(tr("Praca w tle", "Background operation"));
+                                self.desktop.settings(
+                                    ui,
+                                    if selected.is_some_and(|d| !d.info.kind.pad()) {
+                                        &self.selected
+                                    } else {
+                                        ""
+                                    },
+                                );
+                            });
+                            if old != self.desktop.options {
+                                self.profiles.save_options(self.desktop.options.clone());
+                            }
+                            if let Some(e) = &self.scanner.error {
+                                ui.colored_label(warning(), e);
+                            }
+                        } else if self.page == Page::About {
+                            profile_ui::about(ui);
+                        } else if let Some(d) = selected {
+                            self.content(ui, d, &state);
+                        } else {
+                            self.wizard = Wizard::Choose;
+                            if self.page == Page::Diagnostics && !self.selected.is_empty() {
+                                ui.colored_label(
+                                    ui.visuals().error_fg_color,
+                                    tr(
+                                        "Błąd wejścia · odłączono kontroler",
+                                        "Input Error · controller disconnected",
+                                    ),
+                                );
+                            }
+                            ui.heading(tr("Oczekiwanie na kontroler", "Waiting for controller"));
+                            ui.label(tr(
+                                "Podłącz kontroler lub wybierz go z listy.",
+                                "Connect a controller or select one from the list.",
+                            ));
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.add(theme::primary(Page::Details.label())).clicked() {
+                                    self.navigate(Page::Details, self.role);
+                                }
+                                if ui.button(tr("Odśwież", "Refresh")).clicked() {
+                                    self.monitor.refresh();
+                                }
+                            });
+                            for error in &state.errors {
+                                ui.colored_label(warning(), error.to_string());
+                            }
+                        }
+                    });
                 });
             });
         // Commit a slider drag once on release instead of writing every frame.
@@ -706,27 +973,9 @@ fn main() -> eframe::Result {
     if show || listener.is_none() {
         desktop.hidden = false;
     }
-    let app = std::rc::Rc::new(std::cell::RefCell::new(App {
-        listener,
-        prefs: profiles.preferences(),
-        editor: Default::default(),
-        labs: Default::default(),
-        browser: Default::default(),
-        desktop,
-        scanner: games::Scanner::new(),
-        switches: Default::default(),
-        diagnostics: Default::default(),
-        monitor,
-        selected: String::new(),
-        exclusive: false,
-        sessions: HashMap::new(),
-        profiles,
-        dirty: HashSet::new(),
-        panel: Default::default(),
-        page: Page::Dashboard,
-        role: Role::Steering,
-        wizard: Wizard::Choose,
-    }));
+    let app = std::rc::Rc::new(std::cell::RefCell::new(App::new(
+        listener, profiles, desktop, monitor,
+    )));
     loop {
         {
             let mut app = app.borrow_mut();
@@ -793,7 +1042,10 @@ impl eframe::App for Window {
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         ctx.request_repaint_after(std::time::Duration::from_millis(
             if minimized
-                || matches!(app.page, Page::About | Page::Preferences | Page::Profiles)
+                || matches!(
+                    app.page,
+                    Page::About | Page::Preferences | Page::Profiles | Page::Details
+                )
                 || app.selected.is_empty()
             {
                 200

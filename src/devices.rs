@@ -40,6 +40,7 @@ pub struct Info {
     pub vendor: String,
     pub bus: String,
     pub parent: String,
+    pub rotation_range: Option<u16>,
     pub battery: Option<u8>,
     pub charging: Option<bool>,
     pub touch: bool,
@@ -117,6 +118,18 @@ fn classify(
 fn read(p: impl AsRef<Path>) -> String {
     fs::read_to_string(p).unwrap_or_default().trim().to_owned()
 }
+// Only the wheel's own HID driver can supply its current lock-to-lock
+// range in degrees. Axis counts and the product name are not angles.
+fn wheel_range(kind: Kind, root: &Path) -> Option<u16> {
+    if kind != Kind::Wheel || !root.join("report_descriptor").exists() {
+        return None;
+    }
+    read(root.join("range"))
+        .parse::<u16>()
+        .ok()
+        .filter(|v| (1..=crate::settings::Rotation::MAX).contains(v))
+}
+
 pub fn auxiliary(name: &str) -> bool {
     let n = name.to_lowercase();
     [
@@ -227,6 +240,7 @@ pub fn inspect(d: &Device, path: &Path, ids: &str, name: &str) -> Option<Info> {
             .find(|p| p.join("report_descriptor").exists() || p.join("idVendor").exists())
     {
         info.parent = root.display().to_string();
+        info.rotation_range = wheel_range(kind, root);
         if let Ok(entries) = fs::read_dir(root.join("power_supply")) {
             for entry in entries.flatten() {
                 let p = entry.path();
@@ -389,33 +403,36 @@ impl Browser {
         selected: &str,
     ) -> Option<String> {
         let mut pick = None;
-        ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .hint_text(tr("Szukaj urządzenia", "Search devices"))
-                .desired_width(ui.available_width()),
-        );
-        egui::ComboBox::from_id_salt("kind")
-            .selected_text(
-                self.kind
-                    .map(Kind::label)
-                    .unwrap_or(tr("Wszystkie", "All types")),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.kind, None, tr("Wszystkie", "All types"));
-                for k in [
-                    Kind::Wheel,
-                    Kind::PlayStation,
-                    Kind::Xbox,
-                    Kind::Pad,
-                    Kind::Pedals,
-                    Kind::Shifter,
-                    Kind::Brake,
-                    Kind::Stick,
-                    Kind::Unknown,
-                ] {
-                    ui.selectable_value(&mut self.kind, Some(k), k.label());
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text(tr("Szukaj urządzenia", "Search devices"))
+                    .desired_width((ui.available_width() - 180.).clamp(140., 440.)),
+            );
+            egui::ComboBox::from_id_salt("kind")
+                .selected_text(
+                    self.kind
+                        .map(Kind::label)
+                        .unwrap_or(tr("Wszystkie", "All types")),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.kind, None, tr("Wszystkie", "All types"));
+                    for k in [
+                        Kind::Wheel,
+                        Kind::PlayStation,
+                        Kind::Xbox,
+                        Kind::Pad,
+                        Kind::Pedals,
+                        Kind::Shifter,
+                        Kind::Brake,
+                        Kind::Stick,
+                        Kind::Unknown,
+                    ] {
+                        ui.selectable_value(&mut self.kind, Some(k), k.label());
+                    }
+                });
+        });
+        let query = self.search.to_lowercase();
         let mut groups: BTreeMap<String, Vec<&Controller>> = BTreeMap::new();
         for d in &state.devices {
             let haystack = format!(
@@ -428,12 +445,13 @@ impl Browser {
                 d.name
             );
             if self.kind.is_none_or(|k| k == d.info.kind)
-                && haystack
-                    .to_lowercase()
-                    .contains(&self.search.to_lowercase())
+                && haystack.to_lowercase().contains(&query)
             {
                 groups.entry(group(d)).or_default().push(d);
             }
+        }
+        if groups.is_empty() && !state.devices.is_empty() {
+            ui.weak(tr("Brak pasujących urządzeń.", "No matching devices."));
         }
         for (id, mut devices) in groups {
             devices.sort_by_key(|d| {
@@ -461,41 +479,43 @@ impl Browser {
                                 ui.strong(title(d, prefs));
                                 ui.colored_label(
                                     border_active(active),
-                                    tr("● Połączono", "● Connected"),
+                                    tr("Połączono", "Connected"),
                                 );
                             });
                         });
                         if title(d, prefs) != info.model {
                             ui.label(&info.model);
                         }
-                        ui.small(format!(
-                            "{} · {}",
-                            if info.vendor.is_empty() {
-                                "—"
-                            } else {
-                                &info.vendor
-                            },
-                            info.bus
-                        ));
-                        ui.label(info.kind.label());
-                        if let Some(n) = info.battery {
-                            ui.label(localized!("Bateria {n}%", "Battery {n}%"));
-                        }
-                        if let Some(b) = info.charging {
-                            ui.label(if b {
-                                tr("Ładowanie", "Charging")
-                            } else {
-                                tr("Bez ładowania", "Not charging")
-                            });
-                        }
-                        ui.colored_label(
-                            muted(),
-                            localized!(
-                                "Profil · {}",
-                                "Profile · {}",
-                                banks[&d.identity].current().name
-                            ),
-                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.small(format!(
+                                "{} · {}",
+                                if info.vendor.is_empty() {
+                                    "—"
+                                } else {
+                                    &info.vendor
+                                },
+                                info.bus
+                            ));
+                            ui.label(info.kind.label());
+                            if let Some(n) = info.battery {
+                                ui.label(localized!("Bateria {n}%", "Battery {n}%"));
+                            }
+                            if let Some(b) = info.charging {
+                                ui.label(if b {
+                                    tr("Ładowanie", "Charging")
+                                } else {
+                                    tr("Bez ładowania", "Not charging")
+                                });
+                            }
+                            ui.colored_label(
+                                muted(),
+                                localized!(
+                                    "Profil · {}",
+                                    "Profile · {}",
+                                    banks[&d.identity].current().name
+                                ),
+                            );
+                        });
                         if ui.button(tr("Konfiguruj", "Configure")).clicked() {
                             pick = Some(d.identity.clone())
                         }
@@ -525,7 +545,11 @@ fn border_active(active: bool) -> egui::Color32 {
 }
 pub fn details(ui: &mut Ui, d: &Controller, p: &mut Preferences) {
     ui.collapsing(
-        tr("Szczegóły urządzenia i nazwa", "Device details and name"),
+        format!(
+            "{} · {}",
+            tr("Szczegóły i nazwa", "Details and name"),
+            d.info.model
+        ),
         |ui| {
             ui.label(format!("{} · {} · {}", d.name, d.ids, d.path));
             ui.label(localized!(
@@ -638,6 +662,21 @@ impl Touch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn range_requires_a_wheel_and_an_explicit_hid_attribute() {
+        let root = std::env::temp_dir().join(format!("apexinput-range-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("range"), "1080\n").unwrap();
+        assert_eq!(wheel_range(Kind::Wheel, &root), None);
+        fs::write(root.join("report_descriptor"), "").unwrap();
+        assert_eq!(wheel_range(Kind::Wheel, &root), Some(1080));
+        assert_eq!(wheel_range(Kind::Pad, &root), None);
+        for invalid in ["", "0", "2521", "65535", "-180", "900 270"] {
+            fs::write(root.join("range"), invalid).unwrap();
+            assert_eq!(wheel_range(Kind::Wheel, &root), None);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn pad_with_pedal_trigger_codes() {
         assert_eq!(

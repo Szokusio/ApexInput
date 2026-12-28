@@ -103,6 +103,7 @@ impl Config {
 }
 #[derive(Default, Clone, Copy, PartialEq)]
 pub struct Stage {
+    pub advanced: bool,
     pub input: f32,
     pub snapped: bool,
     pub corrected: f32,
@@ -111,13 +112,20 @@ pub struct Stage {
 // Track the peak of each excursion. The outbound curve starts at the exit
 // threshold. The return curve joins that peak and reaches zero at entry.
 #[derive(Default)]
-struct Gate {
+pub(crate) struct Gate {
     peak: f32,
     sign: f32,
     accepted: f32,
 }
 impl Gate {
-    fn update(&mut self, v: f32, enter: f32, exit: f32, maximum: f32, noise: f32) -> f32 {
+    pub(crate) fn update(
+        &mut self,
+        v: f32,
+        enter: f32,
+        exit: f32,
+        maximum: f32,
+        noise: f32,
+    ) -> f32 {
         let x = v.abs();
         if x <= enter || self.sign != v.signum() {
             *self = Self::default();
@@ -200,6 +208,7 @@ impl Runtime {
             let input =
                 self.pedals[i].update(raw, enter, exit, 1. - p.maximum / 100., p.noise / 100.);
             axis.stages[i + 1] = Some(Stage {
+                advanced: false,
                 input,
                 snapped: input == 0.,
                 corrected: raw,
@@ -253,6 +262,7 @@ impl Runtime {
             *history = None;
             axis.filtered = Some(b.calibration.center);
             axis.stages[0] = Some(Stage {
+                advanced: false,
                 input: 0.,
                 snapped: true,
                 corrected,
@@ -275,6 +285,7 @@ impl Runtime {
         let input = self.steering.update(filtered, enter, exit, limit, 0.) * limit;
         if enabled {
             axis.stages[0] = Some(Stage {
+                advanced: false,
                 input,
                 snapped: false,
                 corrected,
@@ -307,7 +318,11 @@ pub fn set_center(s: &mut Settings, axes: &[Axis]) -> Result<(), &'static str> {
 }
 pub fn show(ui: &mut Ui, d: &Controller, s: &mut Settings) -> bool {
     let old = s.clone();
-    ui.heading(tr("Stabilizacja wejścia", "Input Stabilization"));
+    ui.heading(if s.precision.is_some() {
+        tr("Pedały i przyciski", "Pedals and buttons")
+    } else {
+        tr("Stabilizacja wejścia", "Input Stabilization")
+    });
     let c = &mut s.stabilization;
     ui.horizontal_wrapped(|ui| {
         for (preset, name) in [
@@ -326,7 +341,7 @@ pub fn show(ui: &mut Ui, d: &Controller, s: &mut Settings) -> bool {
             }
         }
     });
-    if !c.idle || !c.steering {
+    if s.precision.is_none() && (!c.idle || !c.steering) {
         ui.colored_label(
             crate::warning(),
             tr(
@@ -369,14 +384,11 @@ pub fn show(ui: &mut Ui, d: &Controller, s: &mut Settings) -> bool {
             "Input Activity Monitor in Diagnostics",
         ),
     );
-    ui.add(
-        egui::Slider::new(&mut c.debounce_ms, 0..=20)
-            .suffix(" ms")
-            .text(tr(
-                "Eliminacja drgań przycisków (0 wyłącza)",
-                "Button Debounce (0 disables)",
-            )),
-    );
+    ui.label(tr(
+        "Eliminacja drgań przycisków · 0 wyłącza",
+        "Button debounce · 0 disables",
+    ));
+    ui.add(egui::Slider::new(&mut c.debounce_ms, 0..=20).suffix(" ms"));
     ui.label(tr(
         "Zwolnienia są natychmiastowe. Dla szybkich łopatek pozostaw 0 ms.",
         "Releases are immediate. Keep 0 ms for fast paddles.",
@@ -400,25 +412,27 @@ pub fn show(ui: &mut Ui, d: &Controller, s: &mut Settings) -> bool {
     }
     ui.separator();
     ui.add_enabled_ui(c.idle, |ui| {
-        ui.checkbox(
-            &mut c.steering,
-            tr("Stabilizacja kierownicy", "Steering Stabilization"),
-        );
-        ui.add(
-            egui::Slider::new(&mut c.enter, 0.0..=10.)
-                .suffix("°")
-                .text(tr("Wejście w środek", "Center entry")),
-        );
-        c.exit = c.exit.max(c.enter);
-        ui.add(
-            egui::Slider::new(&mut c.exit, c.enter..=10.)
-                .suffix("°")
-                .text(tr("Wyjście ze środka", "Center exit")),
-        );
-        ui.label(tr(
-            "Z Center Snap i martwej strefy obowiązuje największy próg.",
-            "The largest threshold applies across Center Snap and dead zone.",
-        ));
+        if s.precision.is_none() {
+            ui.checkbox(
+                &mut c.steering,
+                tr("Stabilizacja kierownicy", "Steering Stabilization"),
+            );
+            ui.add(
+                egui::Slider::new(&mut c.enter, 0.0..=10.)
+                    .suffix("°")
+                    .text(tr("Wejście w środek", "Center entry")),
+            );
+            c.exit = c.exit.max(c.enter);
+            ui.add(
+                egui::Slider::new(&mut c.exit, c.enter..=10.)
+                    .suffix("°")
+                    .text(tr("Wyjście ze środka", "Center exit")),
+            );
+            ui.label(tr(
+                "Z Center Snap i martwej strefy obowiązuje największy próg.",
+                "The largest threshold applies across Center Snap and dead zone.",
+            ));
+        }
         ui.separator();
         ui.checkbox(
             &mut c.pedals,
@@ -466,7 +480,7 @@ pub fn show(ui: &mut Ui, d: &Controller, s: &mut Settings) -> bool {
     if *c != before {
         c.preset = Preset::Custom
     }
-    center_button(ui, s, &d.axes);
+
     *s != old
 }
 

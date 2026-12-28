@@ -1,4 +1,8 @@
 //! Read-only gamepad signal path. Each hardware sample is processed once in the worker.
+mod shell;
+mod vector;
+#[cfg(test)]
+mod vector_tests;
 use crate::{
     customize::Appearance,
     devices::Kind,
@@ -6,7 +10,7 @@ use crate::{
     input::Controller,
     theme::{self, card, color},
 };
-use eframe::egui::{self, Color32, Ui, Vec2, vec2};
+use eframe::egui::{self, Ui, Vec2, vec2};
 use evdev::{AbsoluteAxisCode as A, KeyCode};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -291,18 +295,33 @@ impl Lab {
                     ));
                     p.circle_stroke(mid + raw * radius, 5., (2., color(18)));
                     p.circle_filled(mid + v * radius, 3., color(2));
-                    u.monospace(format!(
-                        "{:+.2} {:+.2} → {:+.2} {:+.2}",
-                        raw.x, raw.y, v.x, v.y
-                    ));
+                    if u.available_width() < 220. {
+                        for (label, before, after) in [("X", raw.x, v.x), ("Y", raw.y, v.y)] {
+                            u.label(
+                                egui::RichText::new(format!("{label} {before:+.2} → {after:+.2}"))
+                                    .monospace()
+                                    .size(12.),
+                            );
+                        }
+                    } else {
+                        u.monospace(format!(
+                            "{:+.2} {:+.2} → {:+.2} {:+.2}",
+                            raw.x, raw.y, v.x, v.y
+                        ));
+                    }
                     let [l, r, t, b] = self.peaks[i].map(|v| (100. * v).round() as i32);
                     u.small(format!("←{l}% →{r}% ↑{t}% ↓{b}%"));
                 } else {
                     u.label(tr("Brak pary osi", "No axis pair"));
                 }
                 if let Some(v) = r.pressure[i] {
+                    let gap = if u.available_width() < 220. {
+                        "\n"
+                    } else {
+                        "   "
+                    };
                     u.monospace(format!(
-                        "{}  {:.0}% → {:.0}%   max {:.0}%",
+                        "{}  {:.0}% → {:.0}%{gap}max {:.0}%",
                         if i == 0 { "LT" } else { "RT" },
                         100. * v,
                         100. * r.triggers[i].unwrap_or_default(),
@@ -420,17 +439,18 @@ impl Lab {
 }
 
 pub fn panel(ui: &mut Ui, d: &Controller, a: &Appearance, k: usize) {
-    let ps = d.info.kind == Kind::PlayStation;
+    configured_panel(ui, d, a, k, Config::default());
+}
+pub fn configured_panel(ui: &mut Ui, d: &Controller, a: &Appearance, k: usize, config: Config) {
     let r = d.pad;
     match k {
         0 => card(ui, |ui| {
             ui.vertical_centered(|ui| {
-                if !a.photos || !crate::pad_photo::draw(ui, d, a, r.triggers) {
-                    draw(ui, d, a);
-                }
+                vector::draw(ui, d, a, config);
             });
         }),
         1 => card(ui, |ui| {
+            let ps = shell::Model::select(d, a.pad_model).sony();
             ui.columns(2, |cols| {
                 for (i, u) in cols.iter_mut().enumerate() {
                     let label = if ps { ["L2", "R2"] } else { ["LT", "RT"] };
@@ -479,286 +499,6 @@ pub fn panel(ui: &mut Ui, d: &Controller, a: &Appearance, k: usize) {
             }
         }),
         _ => {}
-    }
-}
-fn draw(ui: &mut Ui, d: &Controller, a: &Appearance) {
-    let ps = d.info.kind == Kind::PlayStation;
-    let xbox = d.info.kind == Kind::Xbox;
-    let w = ui.available_width().min(a.pad_size as f32).max(1.);
-    let s = w / 520.;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 296. * s), egui::Sense::hover());
-    let p = ui.painter_at(rect);
-    let at = |x, y| rect.min + vec2(x, y) * s;
-    let body = color(14);
-    let cap = color(15);
-    let button = color(16);
-    let on = color(17);
-    let ink = |c: Color32| {
-        if c.intensity() > 0.6 {
-            Color32::BLACK
-        } else {
-            Color32::WHITE
-        }
-    };
-    let text = |x, y, t: &str, bg| {
-        if a.labels {
-            p.text(
-                at(x, y),
-                egui::Align2::CENTER_CENTER,
-                t,
-                egui::FontId::proportional((12. * s).max(7.)),
-                ink(bg),
-            );
-        }
-    };
-    let active = |code: u16, down: bool| {
-        if a.animations && a.highlight {
-            button.lerp_to_gamma(
-                on,
-                ui.ctx()
-                    .animate_bool_with_time(ui.scope_id().with(("pressed", code)), down, 0.07),
-            )
-        } else if down {
-            on
-        } else {
-            button
-        }
-    };
-    let plate = |x, y, w, h, c| {
-        p.rect_filled(
-            egui::Rect::from_center_size(at(x, y), vec2(w, h) * s),
-            (s * h * 0.28) as u8,
-            c,
-        );
-    };
-    let minimal = a.pad == 2;
-    let modern = a.pad == 1;
-    for i in 0..2 {
-        let sign = if i == 0 { -1. } else { 1. };
-        let x = 260. + sign * 144.;
-        if !minimal {
-            let b = at(x, 120.);
-            let end = at(260. + sign * 188., 232.);
-            p.line_segment([b, end], (101. * s, body));
-            p.circle_filled(b, 84. * s, body);
-            p.line_segment([at(x, 124.), at(260. + sign * 178., 220.)], (80. * s, body));
-            if modern {
-                p.line_segment(
-                    [at(x + sign * 52., 150.), at(x + sign * 76., 219.)],
-                    (4. * s, on),
-                );
-            }
-        }
-    }
-    if !minimal {
-        plate(260., 121., 315., 161., body);
-        if modern {
-            plate(260., 48., 114., 4., on);
-        }
-    }
-    for i in 0..2 {
-        let x = if i == 0 { 116. } else { 404. };
-        let shoulder = 0x136 + i as u16;
-        if d.buttons.contains(&KeyCode(shoulder)) {
-            let c = active(shoulder, key(d, shoulder));
-            plate(x, 42., 84., 19., c);
-            text(
-                x,
-                42.,
-                if ps { ["L1", "R1"][i] } else { ["LB", "RB"][i] },
-                c,
-            );
-        }
-        if let Some(v) = d.pad.triggers[i] {
-            plate(x, 17., 69., 19., button);
-            plate(x - 34.5 * (1. - v), 17., 69. * v, 19., on);
-            text(
-                x,
-                17.,
-                if ps { ["L2", "R2"][i] } else { ["LT", "RT"][i] },
-                button,
-            );
-        }
-    }
-    if ps && d.info.touch {
-        plate(
-            260.,
-            86.,
-            112.,
-            62.,
-            if d.info.contact.is_some_and(|c| c.down) {
-                on
-            } else {
-                button
-            },
-        );
-        for i in 0..9 {
-            for j in 0..4 {
-                p.circle_filled(at(212. + 12. * i as f32, 67. + 12. * j as f32), s, cap);
-            }
-        }
-    }
-    if let Some([x, y]) = d.info.contact.and_then(|c| c.xy) {
-        p.circle_filled(at(209. + 102. * x, 60. + 52. * y), 5. * s, on);
-    }
-    let face = ["A", "B", "X", "Y"];
-    for (i, (x, y, code)) in [
-        (404., 158., 0x130),
-        (442., 120., 0x131),
-        (366., 120., if xbox { 0x133 } else { 0x134 }),
-        (404., 82., if xbox { 0x134 } else { 0x133 }),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if !d.buttons.contains(&KeyCode(code)) {
-            continue;
-        }
-        let c = active(code, key(d, code));
-        p.circle_filled(at(x, y), 16. * s, c);
-        p.circle_stroke(
-            at(x, y),
-            16. * s,
-            (
-                1.5 * s,
-                if ps {
-                    [
-                        Color32::LIGHT_BLUE,
-                        Color32::LIGHT_RED,
-                        Color32::LIGHT_GRAY,
-                        Color32::LIGHT_GREEN,
-                    ][i]
-                } else {
-                    cap
-                },
-            ),
-        );
-        let label = if xbox {
-            face[i].to_owned()
-        } else {
-            format!(
-                "{}",
-                1 + d.buttons.iter().position(|k| k.0 == code).unwrap_or(i)
-            )
-        };
-        if ps && a.labels {
-            let ring = |dx: f32, dy: f32| at(x + dx * 6., y + dy * 6.);
-            let stroke = egui::Stroke::new(s * 1.6, ink(c));
-            match i {
-                0 => {
-                    for v in [-1., 1.] {
-                        p.line_segment([ring(-1., v), ring(1., -v)], stroke);
-                    }
-                }
-                1 => {
-                    p.circle_stroke(at(x, y), 6. * s, stroke);
-                }
-                2 => {
-                    p.add(egui::Shape::closed_line(
-                        vec![ring(-1., -1.), ring(1., -1.), ring(1., 1.), ring(-1., 1.)],
-                        stroke,
-                    ));
-                }
-                _ => {
-                    p.add(egui::Shape::closed_line(
-                        vec![ring(0., -1.1), ring(1., 0.9), ring(-1., 0.9)],
-                        stroke,
-                    ));
-                }
-            }
-        } else {
-            text(x, y, &label, c);
-        }
-    }
-    let (dx, dy) = if xbox { (194., 180.) } else { (116., 120.) };
-    for (i, (x, y, t)) in [
-        (0., -22., "↑"),
-        (0., 22., "↓"),
-        (-22., 0., "←"),
-        (22., 0., "→"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let code = 0x220 + i as u16;
-        let axis = axis(d, if i < 2 { A::ABS_HAT0Y } else { A::ABS_HAT0X });
-        if axis.is_none() && !d.buttons.contains(&KeyCode(code)) {
-            continue;
-        }
-        let down =
-            key(d, code) || axis.is_some_and(|v| if i % 2 == 0 { v < 0.25 } else { v > 0.75 });
-        let c = active(code, down);
-        plate(dx + x, dy + y, 23., 23., c);
-        text(dx + x, dy + y, t, c);
-    }
-    for (i, (x, y)) in [if xbox { (116., 120.) } else { (194., 180.) }, (326., 180.)]
-        .into_iter()
-        .enumerate()
-    {
-        let Some(v) = d.pad.sticks[i] else { continue };
-        let code = 0x13d + i as u16;
-        p.circle_filled(at(x, y), 39. * s, button);
-        p.circle_stroke(at(x, y), 39. * s, (2. * s, cap));
-        let pt = at(x, y) + v * 16. * s;
-        let c = if key(d, code) { on } else { cap };
-        p.circle_filled(pt, 23. * s, c);
-        p.circle_stroke(pt, 18. * s, (1.5 * s, button));
-        if d.buttons.contains(&KeyCode(code)) {
-            text(
-                x + v.x * 16.,
-                y + v.y * 16.,
-                if ps { ["L3", "R3"][i] } else { ["LS", "RS"][i] },
-                c,
-            );
-        }
-    }
-    for (i, keycode) in d
-        .buttons
-        .iter()
-        .filter(|k| !matches!(k.0,0x130|0x131|0x133|0x134|0x136..=0x13e|0x220..=0x223))
-        .take(8)
-        .enumerate()
-    {
-        let x = 260. + (i as f32 - 3.5) * 32.;
-        let c = active(keycode.0, key(d, keycode.0));
-        plate(x, 249., 29., 20., c);
-        text(x, 249., &format!("+{}", i + 1), c);
-    }
-    let names = if ps && d.ids == "054c:0268" {
-        ["Select", "Start", "PS"]
-    } else if ps {
-        [
-            if d.ids == "054c:05c4" || d.ids == "054c:09cc" {
-                "Share"
-            } else {
-                "Create"
-            },
-            "Options",
-            "PS",
-        ]
-    } else {
-        ["View", "Menu", "Xbox"]
-    };
-    for (i, (x, y)) in [(173., 75.), (347., 75.), (260., 154.)]
-        .into_iter()
-        .enumerate()
-    {
-        let code = 0x13a + i as u16;
-        if !d.buttons.contains(&KeyCode(code)) {
-            continue;
-        }
-        let c = active(code, key(d, code));
-        plate(x, y, 54., 22., c);
-        text(
-            x,
-            y,
-            if xbox || ps {
-                names[i]
-            } else {
-                ["Select", "Start", "Home"][i]
-            },
-            c,
-        );
     }
 }
 #[cfg(test)]

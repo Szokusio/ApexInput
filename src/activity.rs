@@ -1,5 +1,6 @@
+use crate::theme::{accent, muted, warning};
 use crate::{i18n::tr, input::Controller, output, settings::Settings};
-use eframe::egui::{Color32, Ui};
+use eframe::egui::{self, Ui};
 use evdev::{AbsoluteAxisCode as Code, EventType, InputEvent, KeyCode};
 use std::{
     collections::VecDeque,
@@ -156,29 +157,27 @@ impl Activity {
     pub fn show(&self, ui: &mut Ui, failed: bool) {
         let recent = |t: Option<Instant>| t.is_some_and(|t| t.elapsed().as_millis() < 650);
         let (color, label) = if failed {
-            (Color32::LIGHT_RED, tr("Błąd wejścia", "Input Error"))
-        } else if recent(self.last_active) {
             (
-                crate::theme::color(6),
-                tr("Aktywne wejście", "Active Input"),
+                warning(),
+                tr("Błąd wejścia lub wyjścia", "Input or output error"),
             )
+        } else if recent(self.last_active) {
+            (accent(), tr("Aktywne wejście", "Active Input"))
         } else if recent(self.last_noise) {
             (
-                Color32::ORANGE,
+                warning(),
                 tr(
                     "Wykryto możliwy szum czujnika",
                     "Sensor Noise Detected (possible)",
                 ),
             )
         } else {
-            (
-                Color32::LIGHT_GREEN,
-                tr("Spoczynek / stabilny", "Idle / Stable"),
-            )
+            (muted(), tr("Spoczynek / stabilny", "Idle / Stable"))
         };
-        ui.separator();
-        ui.strong(tr("Monitor aktywności wejścia", "Input Activity Monitor"));
-        ui.colored_label(color, format!("● {label}"));
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(tr("Monitor aktywności", "Activity Monitor"));
+            crate::theme::badge(ui, label, color);
+        });
         let idle = self.idle_since.map_or(0., |t| t.elapsed().as_secs_f64());
         ui.label(localized!(
             "Bezczynność {idle:.1} s · Stłumione {:.1}/s · Łącznie {}",
@@ -187,27 +186,42 @@ impl Activity {
             self.total
         ));
         if let Some(last) = &self.last {
-            ui.label(localized!(
-                "Ostatnie aktywne wejście {} · wartość {} · {}",
-                "Last active input {} · value {} · {}",
-                last.name(),
-                last.value,
-                last.stamp()
-            ));
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(muted(), tr("Ostatnie wejście", "Last input"));
+                ui.monospace(format!("{}  {}", last.name(), last.value));
+                ui.weak(last.stamp());
+            });
         } else {
-            ui.label(tr("Ostatnie aktywne wejście —", "Last active input —"));
+            ui.weak(tr("Ostatnie aktywne wejście —", "Last active input —"));
         }
         for (label, log) in [
             (tr("Wejście fizyczne", "Physical input"), &self.input),
             (tr("Wyjście wirtualne", "Virtual output"), &self.output),
         ] {
             ui.collapsing(label, |ui| {
-                eframe::egui::ScrollArea::vertical()
+                if log.is_empty() {
+                    ui.weak(tr("Brak zdarzeń", "No events"));
+                    return;
+                }
+                egui::ScrollArea::vertical()
                     .id_salt(label)
                     .max_height(165.)
                     .show(ui, |ui| {
                         for e in log.iter().rev() {
-                            ui.monospace(format!("{}  {:20}  {}", e.stamp(), e.name(), e.value));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new(e.stamp())
+                                        .monospace()
+                                        .small()
+                                        .color(muted()),
+                                );
+                                ui.monospace(e.name());
+                                ui.label(
+                                    egui::RichText::new(e.value.to_string())
+                                        .monospace()
+                                        .color(accent()),
+                                );
+                            });
                         }
                     });
             });

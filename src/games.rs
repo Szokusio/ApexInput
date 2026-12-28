@@ -218,7 +218,16 @@ pub fn target_neutral(d: &Controller, s: &Settings) -> bool {
     if let Some((code, _, _)) = s.steering()
         && let Some(axis) = axes.iter_mut().find(|a| a.code == code)
     {
-        runtime.steering(axis, s, &mut None, 0);
+        if let Some(c) = s.precision {
+            crate::precision::Filter::default().apply(
+                c,
+                axis,
+                s.bindings[&crate::mapping::Role::Steering].calibration,
+                Instant::now(),
+            );
+        } else {
+            runtime.steering(axis, s, &mut None, 0);
+        }
     }
     runtime.pedals(&mut axes, s);
     s.bindings.keys().all(|&role| {
